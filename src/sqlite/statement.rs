@@ -199,10 +199,15 @@ impl RawStmt {
     /// row while using the bulk `Array::from(&[Variant])` constructor.
     pub fn row_from(&self, values: &mut Vec<Variant>) -> VarArray {
         values.clear();
-        for index in 0..self.column_count() {
-            values.push(self.column_value(index));
-        }
+        self.push_row_values(values);
         VarArray::from(values.as_slice())
+    }
+
+    /// Appends the current row's values to `out`, without building a row array.
+    pub fn push_row_values(&self, out: &mut Vec<Variant>) {
+        for index in 0..self.column_count() {
+            out.push(self.column_value(index));
+        }
     }
 
     fn column_value(&self, index: usize) -> Variant {

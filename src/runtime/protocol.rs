@@ -50,12 +50,25 @@ pub struct GodotRows {
 // counts and are not touched by two threads at the same time.
 unsafe impl Send for GodotRows {}
 
+/// Flat result values in row-major order.
+pub struct GodotFlatRows {
+    pub values: VarArray,
+    pub columns: PackedStringArray,
+    pub width: usize,
+}
+
+// SAFETY: same as `GodotRows`; the flat array is built on the worker and moved
+// to the main thread exactly once.
+unsafe impl Send for GodotFlatRows {}
+
 pub enum InputMessage {
     Open(TaskContext, String),
     BatchExec(usize, TaskContext, String, SendRows),
     BatchFetch(usize, TaskContext, String, SendRows),
+    BatchFetchFlat(usize, TaskContext, String, SendRows),
     Exec(usize, TaskContext, String, SendParams),
     Fetch(usize, TaskContext, String, SendParams),
+    FetchFlat(usize, TaskContext, String, SendParams),
 
     BeginTransaction(TaskContext, String),
     Rollback(TaskContext, usize, TransactionState),
@@ -71,7 +84,9 @@ pub enum OutputMessage {
     Open(TaskContext, Result<(usize, String), Error>),
     Exec(TaskContext, Result<i64, Error>),
     Fetch(TaskContext, Result<GodotRows, Error>),
+    FetchFlat(TaskContext, Result<GodotFlatRows, Error>),
     BatchFetch(TaskContext, Result<(GodotRows, Vec<i64>), Error>),
+    BatchFetchFlat(TaskContext, Result<(GodotFlatRows, Vec<i64>), Error>),
     TransactionStarted(TaskContext, Result<usize, Error>),
     TransactionCommitted(TaskContext, Result<(), Error>),
     TransactionRolledBack(TaskContext, Result<(), Error>),

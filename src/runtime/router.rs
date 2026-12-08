@@ -4,9 +4,9 @@ use slab::Slab;
 
 use crate::error::Error;
 use crate::runtime::ops::backup::BackupState;
-use crate::runtime::ops::batch::{batch_fetch, exec_batch};
+use crate::runtime::ops::batch::{batch_fetch, batch_fetch_flat, exec_batch};
 use crate::runtime::ops::connection::{begin_transaction, open};
-use crate::runtime::ops::query::{exec, fetch};
+use crate::runtime::ops::query::{exec, fetch, fetch_flat};
 use crate::runtime::ops::transaction::{commit, rollback};
 use crate::runtime::protocol::{InputMessage, OutputMessage};
 use crate::runtime::session::ConnState;
@@ -69,6 +69,13 @@ pub fn message_loop(input_receiver: Receiver<InputMessage>, output_sender: Sende
                     OutputMessage::BatchFetch
                 );
             }
+            InputMessage::BatchFetchFlat(conn_id, ctx, query, rows) => {
+                handle!(
+                    ctx,
+                    batch_fetch_flat(&mut conn_pool, conn_id, query, rows),
+                    OutputMessage::BatchFetchFlat
+                );
+            }
             InputMessage::Exec(conn_id, ctx, query, params) => {
                 handle!(
                     ctx,
@@ -81,6 +88,13 @@ pub fn message_loop(input_receiver: Receiver<InputMessage>, output_sender: Sende
                     ctx,
                     fetch(&mut conn_pool, conn_id, query, params),
                     OutputMessage::Fetch
+                );
+            }
+            InputMessage::FetchFlat(conn_id, ctx, query, params) => {
+                handle!(
+                    ctx,
+                    fetch_flat(&mut conn_pool, conn_id, query, params),
+                    OutputMessage::FetchFlat
                 );
             }
             InputMessage::BeginBackup(ctx, request) => {

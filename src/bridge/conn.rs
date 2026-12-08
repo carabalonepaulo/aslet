@@ -193,6 +193,23 @@ impl AsletConn {
         )
     }
 
+    /// Executes a SQL query and returns the values in one flat array.
+    ///
+    /// The result is `[OK, values, columns, width]`: `values` is row-major, so
+    /// the value at row `r` and column `c` is `values[r * width + c]`.
+    /// `columns` is a [PackedStringArray] and `width` is the column count.
+    #[func]
+    fn fetch_flat(&self, sql: GString, params: Array<Variant>) -> Gd<AsletTask> {
+        send::fetch_flat(
+            &self.aslet,
+            self.conn_id,
+            &self.worker,
+            &self.tasks,
+            sql,
+            params,
+        )
+    }
+
     /// Runs a statement once per parameter row and returns all result rows.
     ///
     /// This is the batch form of [method AsletConn.fetch]: one prepared statement
@@ -225,6 +242,25 @@ impl AsletConn {
         let rows = SendRows::new(rows);
         let (task_ctx, task) = self.tasks.create(self.aslet.clone());
         self.worker.send(InputMessage::BatchFetch(
+            self.conn_id,
+            task_ctx,
+            sql.into(),
+            rows,
+        ));
+        task
+    }
+
+    /// Flat version of [method AsletConn.batch_fetch].
+    ///
+    /// The result is `[OK, values, columns, width, counts]`: `values` is
+    /// row-major (`values[row * width + col]`), `width` is the column count,
+    /// and `counts[i]` is how many result rows the `i`-th parameter row
+    /// produced.
+    #[func]
+    fn batch_fetch_flat(&self, sql: GString, rows: Array<Variant>) -> Gd<AsletTask> {
+        let rows = SendRows::new(rows);
+        let (task_ctx, task) = self.tasks.create(self.aslet.clone());
+        self.worker.send(InputMessage::BatchFetchFlat(
             self.conn_id,
             task_ctx,
             sql.into(),

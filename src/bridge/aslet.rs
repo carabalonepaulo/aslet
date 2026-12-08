@@ -185,10 +185,30 @@ impl Aslet {
                     self.complete_task(task_ctx, failed!(err));
                 }
             },
+            OutputMessage::FetchFlat(task_ctx, result) => match result {
+                Ok(flat) => {
+                    self.complete_task(task_ctx, ok!(flat.values, flat.columns, flat.width as i64));
+                }
+                Err(err) => {
+                    self.complete_task(task_ctx, failed!(err));
+                }
+            },
             OutputMessage::BatchFetch(task_ctx, result) => match result {
                 Ok((rows, counts)) => {
                     let counts = PackedInt64Array::from(counts);
                     self.complete_task(task_ctx, ok!(rows.rows, rows.columns, counts));
+                }
+                Err(err) => {
+                    self.complete_task(task_ctx, failed!(err));
+                }
+            },
+            OutputMessage::BatchFetchFlat(task_ctx, result) => match result {
+                Ok((flat, counts)) => {
+                    let counts = PackedInt64Array::from(counts);
+                    self.complete_task(
+                        task_ctx,
+                        ok!(flat.values, flat.columns, flat.width as i64, counts),
+                    );
                 }
                 Err(err) => {
                     self.complete_task(task_ctx, failed!(err));

@@ -111,6 +111,23 @@ impl AsletTransaction {
         )
     }
 
+    /// Flat version of [method AsletTransaction.fetch].
+    ///
+    /// The result is `[OK, values, columns, width]`: `values` is row-major
+    /// (`values[row * width + col]`), `columns` is a [PackedStringArray] and
+    /// `width` is the column count.
+    #[func]
+    fn fetch_flat(&self, sql: GString, params: Array<Variant>) -> Gd<AsletTask> {
+        send::fetch_flat(
+            &self.aslet,
+            self.conn_id,
+            &self.worker,
+            &self.tasks,
+            sql,
+            params,
+        )
+    }
+
     /// Commits all changes made during the transaction.
     ///
     /// This function finalizes the transaction, permanently applying all changes
