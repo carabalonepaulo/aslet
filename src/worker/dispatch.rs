@@ -175,10 +175,11 @@ fn exec(
     check_param_count(stmt, params.values.len())?;
 
     let mut arena = TextArena::new();
-    arena.encode(&params.values);
+    arena.encode_row(&params.values);
+    let mut cursor = 0usize;
 
     let result: Result<i64, Error> = (|| {
-        bind_row(stmt, &params.values, &arena)?;
+        bind_row(stmt, &params.values, &arena, &mut cursor)?;
         match stmt.step()? {
             ffi::SQLITE_ROW => Err(rusqlite::Error::ExecuteReturnedResults.into()),
             _ => Ok(stmt.changes()),
@@ -211,10 +212,11 @@ fn fetch(
     let columns = stmt.column_names();
 
     let mut arena = TextArena::new();
-    arena.encode(&params.values);
+    arena.encode_row(&params.values);
+    let mut cursor = 0usize;
 
     let result: Result<Array<godot::builtin::Variant>, Error> = (|| {
-        bind_row(stmt, &params.values, &arena)?;
+        bind_row(stmt, &params.values, &arena, &mut cursor)?;
         let mut rows = Array::new();
         loop {
             match stmt.step()? {
@@ -284,9 +286,11 @@ fn exec_batch_inner(conn: &mut ConnState, query: &str, rows: &SendRows) -> Resul
             _ => {}
         }
 
-        arena.encode(&row);
+        let start = arena.len();
+        arena.encode_row(&row);
+        let mut cursor = start;
         let step_result: Result<i64, Error> = (|| {
-            bind_row(stmt, &row, &arena)?;
+            bind_row(stmt, &row, &arena, &mut cursor)?;
             match stmt.step()? {
                 ffi::SQLITE_ROW => Err(rusqlite::Error::ExecuteReturnedResults.into()),
                 _ => Ok(stmt.changes()),
@@ -364,9 +368,11 @@ fn batch_fetch_inner(
             _ => {}
         }
 
-        arena.encode(&row);
+        let start = arena.len();
+        arena.encode_row(&row);
+        let mut cursor = start;
         let step_result: Result<i64, Error> = (|| {
-            bind_row(stmt, &row, &arena)?;
+            bind_row(stmt, &row, &arena, &mut cursor)?;
             let mut count = 0i64;
             loop {
                 match stmt.step()? {
