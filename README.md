@@ -12,7 +12,8 @@ Aslet is an async SQLite interface for Godot 4.7+. Database work runs on a worke
 
 ## Async Operations
 
-All Aslet operations are async. Every call returns an `AsletTask`.\
+All `Aslet` and `AsletConn` operations are async. Every call returns an
+`AsletTask`.\
 In GDScript, you can `await` the task's `done` signal to get the result array,
 which has the format:
 
@@ -22,31 +23,47 @@ which has the format:
 - `results` depends on the operation (e.g., a connection object, fetched rows,
   error code and message).
 
+The addon also ships `AsletMapper`, a small GDScript helper that wraps an
+`AsletConn` and exposes awaitable high-level methods (model mapping, scalar,
+column and dictionary helpers). It is optional; the low-level API remains
+available.
+
 ## Example
 
 ```gdscript
-extends Control
+extends Node
+
+
+class User extends RefCounted:
+    var id: int
+    var name: String
 
 
 var aslet: Aslet
+var db: AsletConn
 
 
 func _init() -> void:
     aslet = Aslet.new()
 
+    # blocking open is fine during initialization; everything else is async
+    var result: Array = aslet.open('user://users.db').wait()
+    assert(result[0] == OK)
+    db = result[1] as AsletConn
+
 
 func _ready() -> void:
-    # every async call returns [OK|FAILED, ...]
-    var result := await aslet.open('user://users.db').done as Array
-    assert(result[0] == OK)
+    await _low_level()
+    await _high_level()
 
-    var db := result[1] as AsletConn
+
+func _low_level() -> void:
     await db.exec("create table if not exists users (id integer primary key, name text)", []).done
     await db.exec("insert into users (name) values ('Alice')", []).done
 
     # each inner array represents the parameters for a single row
     var names := [['A'], ['B'], ['C'], ['D'], ['E']]
-    result = await db.batch_exec('insert into users (name) values (?1)', names).done
+    var result: Array = await db.batch_exec('insert into users (name) values (?1)', names).done
     assert(result[0] == OK)
 
     # batch_exec/batch_insert is the throughput path: one worker round trip for
@@ -82,6 +99,43 @@ func _ready() -> void:
         print('tick %d / %d' % [page_count - remaining, page_count])
     result = await db.backup('user://users2.db', 10, on_tick).done
     assert(result[0] == OK)
+
+
+func _high_level() -> void:
+    var mapper := AsletMapper.new(db)
+
+    # the second argument is params; the model is the third
+    var result: Array = await mapper.fetch('select id, name from users', [], User)
+    assert(result[0] == OK)
+    var users := result[1] as Array
+    for user in users:
+        print(user.id, user.name)
+
+    # one row as a model
+    result = await mapper.fetch_one('select id, name from users where id = ?1', [1], User)
+    assert(result[0] == OK && result[1] != null)
+    print(result[1].name)
+
+    # rows as dictionaries, without a model
+    result = await mapper.fetch_dicts('select id, name from users')
+    assert(result[0] == OK)
+    print(result[1])
+
+    # scalar and column helpers
+    result = await mapper.fetch_scalar('select count(*) from users')
+    assert(result[0] == OK)
+    print('users: %d' % result[1])
+
+    result = await mapper.fetch_column('select id from users')
+    assert(result[0] == OK)
+    print('ids: ', result[1])
+
+    # groups[i] corresponds to params_list[i]
+    result = await mapper.batch_fetch('select id, name from users where id = ?1', [[1], [2], [3]], User)
+    assert(result[0] == OK)
+    for group in result[1]:
+        for user in group:
+            print(user.id, user.name)
 
 
 func _process(_dt: float) -> void:

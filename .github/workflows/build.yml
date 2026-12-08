@@ -103,6 +103,7 @@ jobs:
           set -euo pipefail
           mkdir -p smoke/addons/aslet/bin smoke/.godot
           cp packaging/aslet.gdextension smoke/addons/aslet/aslet.gdextension
+          cp packaging/aslet_mapper.gd smoke/addons/aslet/aslet_mapper.gd
           cp out/* smoke/addons/aslet/bin/
           cat > smoke/project.godot <<'EOF'
           config_version=5
@@ -132,6 +133,18 @@ jobs:
               var created: Array = conn.exec("create table if not exists smoke (id integer)", []).wait()
               if created[0] != OK:
                   push_error("exec failed: %s" % [created])
+                  quit(1)
+                  return
+
+              var mapper_script := load("res://addons/aslet/aslet_mapper.gd") as GDScript
+              if mapper_script == null:
+                  push_error("failed to load AsletMapper")
+                  quit(1)
+                  return
+
+              var mapper = mapper_script.new(conn)
+              if mapper == null or mapper.db != conn:
+                  push_error("failed to create AsletMapper")
                   quit(1)
                   return
 
@@ -174,6 +187,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist/addons/aslet/bin
           cp packaging/aslet.gdextension dist/addons/aslet/aslet.gdextension
+          cp packaging/aslet_mapper.gd dist/addons/aslet/aslet_mapper.gd
           cp LICENSE dist/addons/aslet/LICENSE.md
           cp README.md dist/addons/aslet/README.md
           cp ERRORS.md dist/addons/aslet/ERRORS.md
@@ -190,6 +204,7 @@ jobs:
           for file in "${expected[@]}"; do
             test -f "dist/addons/aslet/bin/${file}" || { echo "missing: ${file}"; exit 1; }
           done
+          test -f dist/addons/aslet/aslet_mapper.gd || { echo "missing: aslet_mapper.gd"; exit 1; }
 
       - name: Assemble addon
         shell: bash
