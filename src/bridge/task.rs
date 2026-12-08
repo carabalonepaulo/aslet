@@ -42,6 +42,8 @@ impl AsletTask {
     /// Returns:
     /// - `OK` if the task was successfully canceled.
     /// - `FAILED` if the task was already started or finished.
+    ///
+    /// A canceled task emits [signal done] with `[FAILED, 10003, "task canceled"]`.
     #[func]
     pub fn cancel(&self) -> godot::global::Error {
         if self.ctx.cancel() {
