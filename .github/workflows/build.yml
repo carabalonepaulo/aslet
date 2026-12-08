@@ -27,21 +27,18 @@ jobs:
             target: x86_64-pc-windows-msvc
             rust_targets: x86_64-pc-windows-msvc
             binary: aslet.dll
-            debug_binary: aslet.windows.template_debug.x86_64.dll
             release_binary: aslet.windows.template_release.x86_64.dll
           - platform: linux
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             rust_targets: x86_64-unknown-linux-gnu
             binary: libaslet.so
-            debug_binary: libaslet.linux.template_debug.x86_64.so
             release_binary: libaslet.linux.template_release.x86_64.so
           - platform: macos
             os: macos-latest
             target: universal
             rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
             binary: libaslet.dylib
-            debug_binary: libaslet.macos.template_debug.dylib
             release_binary: libaslet.macos.template_release.dylib
 
     steps:
@@ -65,12 +62,9 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ matrix.platform }}" == "macos" ]]; then
-            cargo build --locked --target aarch64-apple-darwin
-            cargo build --locked --target x86_64-apple-darwin
             cargo build --release --locked --target aarch64-apple-darwin
             cargo build --release --locked --target x86_64-apple-darwin
           else
-            cargo build --locked --target "${{ matrix.target }}"
             cargo build --release --locked --target "${{ matrix.target }}"
           fi
 
@@ -81,17 +75,11 @@ jobs:
           mkdir -p out
           if [[ "${{ matrix.platform }}" == "macos" ]]; then
             lipo -create \
-              target/aarch64-apple-darwin/debug/libaslet.dylib \
-              target/x86_64-apple-darwin/debug/libaslet.dylib \
-              -output "out/${{ matrix.debug_binary }}"
-            lipo -create \
               target/aarch64-apple-darwin/release/libaslet.dylib \
               target/x86_64-apple-darwin/release/libaslet.dylib \
               -output "out/${{ matrix.release_binary }}"
-            codesign --force --sign - "out/${{ matrix.debug_binary }}"
             codesign --force --sign - "out/${{ matrix.release_binary }}"
           else
-            cp "target/${{ matrix.target }}/debug/${{ matrix.binary }}" "out/${{ matrix.debug_binary }}"
             cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "out/${{ matrix.release_binary }}"
           fi
 
@@ -195,11 +183,8 @@ jobs:
         run: |
           set -euo pipefail
           expected=(
-            aslet.windows.template_debug.x86_64.dll
             aslet.windows.template_release.x86_64.dll
-            libaslet.linux.template_debug.x86_64.so
             libaslet.linux.template_release.x86_64.so
-            libaslet.macos.template_debug.dylib
             libaslet.macos.template_release.dylib
           )
           for file in "${expected[@]}"; do
