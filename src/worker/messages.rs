@@ -4,7 +4,7 @@ use crate::{
     error::Error,
     raw::RawBatch,
     tasks::TaskContext,
-    types::{Columns, Row, Rows},
+    types::{GodotRows, Row, Rows},
 };
 
 pub enum InputMessage {
@@ -27,8 +27,8 @@ pub enum InputMessage {
 pub enum OutputMessage {
     Open(TaskContext, Result<(usize, String), Error>),
     Exec(TaskContext, Result<i64, Error>),
-    Fetch(TaskContext, Result<(Rows, Columns), Error>),
-    BatchFetch(TaskContext, Result<(Rows, Columns, Vec<i64>), Error>),
+    Fetch(TaskContext, Result<GodotRows, Error>),
+    BatchFetch(TaskContext, Result<(GodotRows, Vec<i64>), Error>),
     TransactionStarted(TaskContext, Result<usize, Error>),
     TransactionCommitted(TaskContext, Result<(), Error>),
     TransactionRolledBack(TaskContext, Result<(), Error>),

@@ -1,8 +1,6 @@
-use std::cell::OnceCell;
-
 use godot::{
-    builtin::{Array, GString, PackedByteArray, Variant, VariantType},
-    meta::{ByValue, ToGodot},
+    builtin::{Array, GString, PackedByteArray, PackedStringArray, Variant, VariantType},
+    meta::ToGodot,
     prelude::*,
 };
 use rusqlite::{
@@ -12,70 +10,20 @@ use rusqlite::{
 
 use crate::error::InternalError;
 
-#[derive(Debug)]
-pub struct Columns(Vec<String>);
-
-impl From<Vec<String>> for Columns {
-    fn from(value: Vec<String>) -> Self {
-        Self(value)
-    }
-}
-
-impl GodotConvert for Columns {
-    type Via = PackedStringArray;
-}
-
-impl ToGodot for Columns {
-    type Pass = ByValue;
-
-    fn to_godot(&self) -> PackedStringArray {
-        let mut array = PackedStringArray::new();
-        array.resize(self.0.len());
-        for (i, value) in self.0.iter().enumerate() {
-            array[i] = value.to_godot();
-        }
-        array
-    }
-}
-
+/// Parameter values, validated on the main thread before dispatch.
 #[derive(Debug)]
 pub enum Value {
     Int(i64),
     Number(f64),
     /// Parameter text: converted to UTF-8 on the main thread before dispatch.
     String(String),
-    /// Result text: kept as a Godot string and converted lazily when bound or
-    /// wrapped in a Variant.
-    Text {
-        text: GString,
-        utf8: OnceCell<Vec<u8>>,
-    },
     Blob(PackedByteArray),
     Null,
 }
 
-// SAFETY: the value is moved to exactly one worker thread. PackedByteArray and
-// GString use atomic COW references; the original may be mutated safely.
+// SAFETY: the value is moved to exactly one worker thread. PackedByteArray uses
+// atomic COW references; the original may be mutated safely.
 unsafe impl Send for Value {}
-
-impl GodotConvert for Value {
-    type Via = Variant;
-}
-
-impl ToGodot for Value {
-    type Pass = ByValue;
-
-    fn to_godot(&self) -> Variant {
-        match self {
-            Value::Int(v) => Variant::from(*v),
-            Value::Number(v) => Variant::from(*v),
-            Value::String(v) => Variant::from(v.as_str()),
-            Value::Text { text, .. } => text.to_variant(),
-            Value::Blob(v) => v.clone().to_variant(),
-            Value::Null => Variant::nil(),
-        }
-    }
-}
 
 impl ToSql for Value {
     fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
@@ -83,31 +31,9 @@ impl ToSql for Value {
             Value::Int(v) => ToSqlOutput::from(*v),
             Value::Number(v) => ToSqlOutput::from(*v),
             Value::String(v) => ToSqlOutput::from(v.as_str()),
-            Value::Text { text, utf8 } => {
-                let bytes = utf8.get_or_init(|| text.to_string().into_bytes());
-                ToSqlOutput::Borrowed(ValueRef::Text(bytes.as_slice()))
-            }
             Value::Blob(v) => ToSqlOutput::Borrowed(ValueRef::Blob(v.as_slice())),
             Value::Null => ToSqlOutput::Owned(rusqlite::types::Value::Null),
         })
-    }
-}
-
-impl<'a> From<ValueRef<'a>> for Value {
-    fn from(value: ValueRef<'a>) -> Self {
-        match value {
-            ValueRef::Null => Value::Null,
-            ValueRef::Integer(v) => Value::Int(v),
-            ValueRef::Real(v) => Value::Number(v),
-            ValueRef::Text(v) => {
-                let text = String::from_utf8_lossy(v);
-                Value::Text {
-                    text: GString::from(text.as_ref()),
-                    utf8: OnceCell::new(),
-                }
-            }
-            ValueRef::Blob(v) => Value::Blob(PackedByteArray::from(v)),
-        }
     }
 }
 
@@ -127,28 +53,55 @@ impl TryFrom<Variant> for Value {
     }
 }
 
+/// Result rows materialized as Godot values on the worker.
+///
+/// The worker builds the final `Array[Array[Variant]]` and `PackedStringArray`
+/// and sends them to the main thread once, so the main thread does not walk the
+/// result again.
+#[derive(Debug)]
+pub struct GodotRows {
+    pub rows: VarArray,
+    pub columns: PackedStringArray,
+}
+
+// SAFETY: the value is built on the worker and moved to the main thread exactly
+// once. Godot's arrays and strings are copy-on-write with atomic reference
+// counts and are not touched by two threads at the same time.
+unsafe impl Send for GodotRows {}
+
+/// Converts one SQLite row directly into a Godot array.
+pub fn godot_row(row: &rusqlite::Row<'_>) -> VarArray {
+    let mut out = VarArray::new();
+    for index in 0..row.as_ref().column_count() {
+        let value: Variant = match row.get_ref(index).unwrap() {
+            ValueRef::Null => Variant::nil(),
+            ValueRef::Integer(v) => v.to_variant(),
+            ValueRef::Real(v) => v.to_variant(),
+            ValueRef::Text(v) => GString::from(String::from_utf8_lossy(v).as_ref()).to_variant(),
+            ValueRef::Blob(v) => PackedByteArray::from(v).to_variant(),
+        };
+        out.push(&value);
+    }
+    out
+}
+
+/// Builds the `PackedStringArray` of column names on the worker.
+pub fn godot_columns(names: &[&str]) -> PackedStringArray {
+    let mut columns = PackedStringArray::new();
+    columns.resize(names.len());
+    for (index, name) in names.iter().enumerate() {
+        columns[index] = GString::from(*name);
+    }
+    columns
+}
+
+/// One parameter row: the send-side representation.
 #[derive(Debug)]
 pub struct Row(Vec<Value>);
 
 impl AsRef<[Value]> for Row {
     fn as_ref(&self) -> &[Value] {
         &self.0
-    }
-}
-
-impl GodotConvert for Row {
-    type Via = Array<Variant>;
-}
-
-impl ToGodot for Row {
-    type Pass = ByValue;
-
-    fn to_godot(&self) -> VarArray {
-        let mut row = VarArray::new();
-        for value in self.0.iter() {
-            row.push(&value.to_variant());
-        }
-        row
     }
 }
 
@@ -162,20 +115,7 @@ impl From<Array<Variant>> for Row {
     }
 }
 
-impl From<Vec<Value>> for Row {
-    fn from(value: Vec<Value>) -> Self {
-        Self(value)
-    }
-}
-
-impl<'a> From<&'a rusqlite::Row<'_>> for Row {
-    fn from(value: &'a rusqlite::Row) -> Self {
-        Row((0..value.as_ref().column_count())
-            .map(|i| Value::from(value.get_ref(i).unwrap()))
-            .collect())
-    }
-}
-
+/// Parameter rows for a batch call.
 #[derive(Debug)]
 pub struct Rows(Vec<Row>);
 
@@ -185,50 +125,12 @@ impl AsRef<[Row]> for Rows {
     }
 }
 
-impl GodotConvert for Rows {
-    type Via = Array<Variant>;
-}
-
-impl ToGodot for Rows {
-    type Pass = ByValue;
-
-    fn to_godot(&self) -> VarArray {
-        let mut rows = VarArray::new();
-        for row in self.0.iter() {
-            rows.push(&row.to_variant());
-        }
-        rows
-    }
-}
-
-impl From<Vec<Vec<Value>>> for Rows {
-    fn from(value: Vec<Vec<Value>>) -> Self {
-        Self(value.into_iter().map(Row).collect())
-    }
-}
-
-impl From<Vec<Row>> for Rows {
-    fn from(value: Vec<Row>) -> Self {
-        Self(value)
-    }
-}
-
-impl From<Array<Variant>> for Rows {
-    fn from(rows: Array<Variant>) -> Self {
-        Self(
-            rows.iter_shared()
-                .filter_map(|row| row.try_to::<Array<Variant>>().ok().map(Row::from))
-                .collect(),
-        )
-    }
-}
-
 impl Rows {
     /// Converts an array of parameter rows, rejecting malformed input.
     ///
-    /// Unlike [`From<Array<Variant>>`], this does not silently drop rows or
-    /// values. `batch_fetch` uses it so a bad parameter is reported instead of
-    /// changing the statement's parameter count.
+    /// This does not silently drop rows or values. `batch_fetch` uses it so a
+    /// bad parameter is reported instead of changing the statement's parameter
+    /// count.
     pub fn try_from_array(rows: Array<Variant>) -> Result<Self, InternalError> {
         let mut out = Vec::with_capacity(rows.len());
         for row in rows.iter_shared() {

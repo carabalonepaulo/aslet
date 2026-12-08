@@ -180,17 +180,17 @@ impl Aslet {
                 self.complete_task(task_ctx, result.map_or_else(|e| failed!(e), |v| ok!(v)));
             }
             OutputMessage::Fetch(task_ctx, result) => match result {
-                Ok((rows, columns)) => {
-                    self.complete_task(task_ctx, ok!(rows, columns));
+                Ok(rows) => {
+                    self.complete_task(task_ctx, ok!(rows.rows, rows.columns));
                 }
                 Err(err) => {
                     self.complete_task(task_ctx, failed!(err));
                 }
             },
             OutputMessage::BatchFetch(task_ctx, result) => match result {
-                Ok((rows, columns, counts)) => {
+                Ok((rows, counts)) => {
                     let counts = PackedInt64Array::from(counts);
-                    self.complete_task(task_ctx, ok!(rows, columns, counts));
+                    self.complete_task(task_ctx, ok!(rows.rows, rows.columns, counts));
                 }
                 Err(err) => {
                     self.complete_task(task_ctx, failed!(err));

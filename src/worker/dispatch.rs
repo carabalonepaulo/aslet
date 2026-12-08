@@ -1,5 +1,5 @@
 use crossbeam::channel::{Receiver, Sender};
-use godot::{global::printerr, meta::ToGodot};
+use godot::{builtin::Array, global::printerr, meta::ToGodot};
 use rusqlite::{Connection, OpenFlags, ToSql};
 use slab::Slab;
 
@@ -8,7 +8,7 @@ use crate::{
     backup::BackupState,
     db,
     error::{Error, InternalError},
-    types::{Columns, Row, Rows},
+    types::{GodotRows, Row, Rows, godot_columns, godot_row},
     worker::messages::{InputMessage, OutputMessage},
 };
 
@@ -155,16 +155,19 @@ fn fetch(
     conn_id: usize,
     params: Row,
     query: String,
-) -> Result<(Rows, Columns), Error> {
+) -> Result<GodotRows, Error> {
     let params: Vec<&dyn ToSql> = params.as_ref().iter().map(|v| v as &dyn ToSql).collect();
     let conn = get_conn(conn_pool, conn_id)?;
     let mut stmt = conn.prepare_cached(&query)?;
+    let columns = godot_columns(&stmt.column_names());
 
-    let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
-    let rows = stmt.query_map(params.as_slice(), |row| Ok(Row::from(row)))?;
-    let result: Result<Rows, _> = rows.collect::<rusqlite::Result<Vec<Row>>>().map(Into::into);
+    let mut rows = Array::new();
+    let mut query = stmt.query(params.as_slice())?;
+    while let Some(row) = query.next()? {
+        rows.push(&godot_row(row).to_variant());
+    }
 
-    Ok(result.map(|v| (v, columns.into()))?)
+    Ok(GodotRows { rows, columns })
 }
 
 fn batch_fetch(
@@ -172,7 +175,7 @@ fn batch_fetch(
     conn_id: usize,
     rows: Rows,
     query: String,
-) -> Result<(Rows, Columns, Vec<i64>), Error> {
+) -> Result<(GodotRows, Vec<i64>), Error> {
     let conn = get_conn(conn_pool, conn_id)?;
     // One read transaction for the whole batch. Without it every statement
     // takes and releases a file lock, which dominates on Windows.
@@ -193,24 +196,30 @@ fn batch_fetch_rows(
     conn: &Connection,
     rows: Rows,
     query: String,
-) -> Result<(Rows, Columns, Vec<i64>), Error> {
+) -> Result<(GodotRows, Vec<i64>), Error> {
     let mut stmt = conn.prepare_cached(&query)?;
-    let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let columns = godot_columns(&stmt.column_names());
 
-    let mut result = Vec::with_capacity(rows.as_ref().len());
+    let mut result = Array::new();
     let mut counts = Vec::with_capacity(rows.as_ref().len());
     for params in rows.as_ref().iter() {
         let params: Vec<&dyn ToSql> = params.as_ref().iter().map(|v| v as &dyn ToSql).collect();
         let mut query = stmt.query(params.as_slice())?;
         let mut count = 0i64;
         while let Some(row) = query.next()? {
-            result.push(Row::from(row));
+            result.push(&godot_row(row).to_variant());
             count += 1;
         }
         counts.push(count);
     }
 
-    Ok((result.into(), columns.into(), counts))
+    Ok((
+        GodotRows {
+            rows: result,
+            columns,
+        },
+        counts,
+    ))
 }
 
 fn rollback(
