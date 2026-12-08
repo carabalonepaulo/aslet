@@ -78,21 +78,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p addons/aslet/bin
+          mkdir -p out
           if [[ "${{ matrix.platform }}" == "macos" ]]; then
             lipo -create \
               target/aarch64-apple-darwin/debug/libaslet.dylib \
               target/x86_64-apple-darwin/debug/libaslet.dylib \
-              -output "addons/aslet/bin/${{ matrix.debug_binary }}"
+              -output "out/${{ matrix.debug_binary }}"
             lipo -create \
               target/aarch64-apple-darwin/release/libaslet.dylib \
               target/x86_64-apple-darwin/release/libaslet.dylib \
-              -output "addons/aslet/bin/${{ matrix.release_binary }}"
-            codesign --force --sign - "addons/aslet/bin/${{ matrix.debug_binary }}"
-            codesign --force --sign - "addons/aslet/bin/${{ matrix.release_binary }}"
+              -output "out/${{ matrix.release_binary }}"
+            codesign --force --sign - "out/${{ matrix.debug_binary }}"
+            codesign --force --sign - "out/${{ matrix.release_binary }}"
           else
-            cp "target/${{ matrix.target }}/debug/${{ matrix.binary }}" "addons/aslet/bin/${{ matrix.debug_binary }}"
-            cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "addons/aslet/bin/${{ matrix.release_binary }}"
+            cp "target/${{ matrix.target }}/debug/${{ matrix.binary }}" "out/${{ matrix.debug_binary }}"
+            cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "out/${{ matrix.release_binary }}"
           fi
 
       - name: Setup Godot
@@ -113,8 +113,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p smoke
-          cp -r addons smoke/addons
+          mkdir -p smoke/addons/aslet/bin smoke/.godot
+          cp packaging/aslet.gdextension smoke/addons/aslet/aslet.gdextension
+          cp out/* smoke/addons/aslet/bin/
           cat > smoke/project.godot <<'EOF'
           config_version=5
 
@@ -151,7 +152,6 @@ jobs:
           EOF
           # Headless --import crashes on Godot 4.7.2 after writing this list;
           # the extension list is all the smoke project needs.
-          mkdir -p smoke/.godot
           echo "res://addons/aslet/aslet.gdextension" > smoke/.godot/extension_list.cfg
           godot --headless --path smoke --script res://smoke.gd
 
@@ -159,7 +159,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: addon-${{ matrix.platform }}
-          path: addons/aslet/bin/*
+          path: out/*
           if-no-files-found: error
 
   package:
@@ -177,8 +177,18 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: addon-*
-          path: addons/aslet/bin
+          path: dist/addons/aslet/bin
           merge-multiple: true
+
+      - name: Prepare addon
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/addons/aslet/bin
+          cp packaging/aslet.gdextension dist/addons/aslet/aslet.gdextension
+          cp LICENSE dist/addons/aslet/LICENSE.md
+          cp README.md dist/addons/aslet/README.md
+          cp ERRORS.md dist/addons/aslet/ERRORS.md
 
       - name: Validate binaries
         shell: bash
@@ -193,18 +203,13 @@ jobs:
             libaslet.macos.template_release.dylib
           )
           for file in "${expected[@]}"; do
-            test -f "addons/aslet/bin/${file}" || { echo "missing: ${file}"; exit 1; }
+            test -f "dist/addons/aslet/bin/${file}" || { echo "missing: ${file}"; exit 1; }
           done
 
       - name: Assemble addon
         shell: bash
         run: |
           set -euo pipefail
-          cp LICENSE addons/aslet/LICENSE.md
-          cp README.md addons/aslet/README.md
-          cp ERRORS.md addons/aslet/ERRORS.md
-          rm -f addons/aslet/bin/.gitkeep
-
           version=$(grep -m1 '^version = ' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
           if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" != "v${version}" ]]; then
             echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}"
@@ -212,7 +217,7 @@ jobs:
           fi
 
           echo "VERSION=${version}" >> "${GITHUB_ENV}"
-          zip -r "aslet-${version}-addon.zip" addons/aslet
+          (cd dist && zip -r "../aslet-${version}-addon.zip" addons/aslet)
           sha256sum "aslet-${version}-addon.zip" > SHA256SUMS.txt
 
       - name: Upload addon
