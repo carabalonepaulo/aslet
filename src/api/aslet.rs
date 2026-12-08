@@ -148,10 +148,17 @@ impl Aslet {
     }
 
     /// Benchmark-only: bind a blob raw to an in-memory statement and report
-    /// the elapsed time for `iterations` bind/step/reset cycles.
+    /// the elapsed time for `iterations` bind/step/reset cycles. With
+    /// `read_bytes` the query compares the blob, so SQLite must read it.
     #[func]
-    fn _bench_bind_blob(&self, blob: PackedByteArray, iterations: i64, transient: bool) -> i64 {
-        crate::raw::bench_bind_blob(&blob, iterations.max(1) as usize, transient)
+    fn _bench_bind_blob(
+        &self,
+        blob: PackedByteArray,
+        iterations: i64,
+        transient: bool,
+        read_bytes: bool,
+    ) -> i64 {
+        crate::raw::bench_bind_blob(&blob, iterations.max(1) as usize, transient, read_bytes)
     }
 
     fn handle_msg(&self, msg: OutputMessage) {
