@@ -8,7 +8,7 @@ use crate::{
 
 pub enum InputMessage {
     Open(TaskContext, String),
-    BatchInsert(usize, TaskContext, String, Rows),
+    BatchExec(usize, TaskContext, String, Rows),
     Exec(usize, TaskContext, String, Row),
     Fetch(usize, TaskContext, String, Row),
 

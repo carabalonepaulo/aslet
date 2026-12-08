@@ -56,7 +56,7 @@ pub fn message_loop(input_receiver: Receiver<InputMessage>, output_sender: Sende
                     OutputMessage::TransactionCommitted
                 );
             }
-            InputMessage::BatchInsert(conn_id, ctx, query, rows) => {
+            InputMessage::BatchExec(conn_id, ctx, query, rows) => {
                 handle!(
                     ctx,
                     batch_insert(&mut conn_pool, conn_id, rows, query),

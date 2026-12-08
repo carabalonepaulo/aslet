@@ -97,16 +97,34 @@ impl AsletConn {
     /// if result[0] == FAILED:
     ///     push_error(result[1])
     /// ```
+    /// Executes a prepared statement once per row, inside a single transaction.
+    ///
+    /// This is the batch form of [`AsletConn::exec`]. It works for any DML
+    /// statement: `INSERT`, `UPDATE`, `DELETE`, etc. Each entry in `rows` is a
+    /// parameter set for one execution.
+    ///
+    /// Returns an [`AsletTask`] that yields once:
+    ///
+    /// * `[OK, n]` — `n` is the total number of affected rows.
+    /// * `[FAILED, code, errmsg]`.
     #[func]
-    fn batch_insert(&self, sql: GString, rows: Array<Variant>) -> Gd<AsletTask> {
+    fn batch_exec(&self, sql: GString, rows: Array<Variant>) -> Gd<AsletTask> {
         let (task_ctx, task) = self.tasks.create(self.aslet.clone());
-        self.worker.send(InputMessage::BatchInsert(
+        self.worker.send(InputMessage::BatchExec(
             self.conn_id,
             task_ctx,
             sql.into(),
             rows.into(),
         ));
         task
+    }
+
+    /// Alias for [`AsletConn::batch_exec`].
+    ///
+    /// Kept for compatibility; `batch_insert` is not limited to inserts.
+    #[func]
+    fn batch_insert(&self, sql: GString, rows: Array<Variant>) -> Gd<AsletTask> {
+        self.batch_exec(sql, rows)
     }
 
     /// Executes a SQL statement that does not return rows.
