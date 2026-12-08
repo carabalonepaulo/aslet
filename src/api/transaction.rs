@@ -11,6 +11,7 @@ use godot::prelude::*;
 use crate::{
     api::{aslet::Aslet, task::AsletTask},
     tasks::Tasks,
+    types::SendParams,
     worker::{Worker, messages::InputMessage},
 };
 
@@ -98,12 +99,13 @@ impl AsletTransaction {
     /// ```
     #[func]
     fn exec(&self, sql: GString, params: Array<Variant>) -> Gd<AsletTask> {
+        let params = SendParams::new(params);
         let (task_ctx, task) = self.tasks.create(self.aslet.clone());
         self.worker.send(InputMessage::Exec(
             self.conn_id,
             task_ctx,
             sql.into(),
-            params.into(),
+            params,
         ));
         task
     }
@@ -136,12 +138,13 @@ impl AsletTransaction {
     /// ```
     #[func]
     fn fetch(&self, sql: GString, params: Array<Variant>) -> Gd<AsletTask> {
+        let params = SendParams::new(params);
         let (task_ctx, task) = self.tasks.create(self.aslet.clone());
         self.worker.send(InputMessage::Fetch(
             self.conn_id,
             task_ctx,
             sql.into(),
-            params.into(),
+            params,
         ));
         task
     }

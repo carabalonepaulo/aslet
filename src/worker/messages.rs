@@ -2,17 +2,16 @@ use crate::{
     api::transaction::TransactionState,
     backup::{BackupRequest, BackupState},
     error::Error,
-    raw::RawBatch,
     tasks::TaskContext,
-    types::{GodotRows, Row, Rows},
+    types::{GodotRows, SendParams, SendRows},
 };
 
 pub enum InputMessage {
     Open(TaskContext, String),
-    BatchExec(usize, TaskContext, String, Result<RawBatch, Error>),
-    BatchFetch(usize, TaskContext, String, Result<Rows, Error>),
-    Exec(usize, TaskContext, String, Row),
-    Fetch(usize, TaskContext, String, Row),
+    BatchExec(usize, TaskContext, String, SendRows),
+    BatchFetch(usize, TaskContext, String, SendRows),
+    Exec(usize, TaskContext, String, SendParams),
+    Fetch(usize, TaskContext, String, SendParams),
 
     BeginTransaction(TaskContext, String),
     Rollback(TaskContext, usize, TransactionState),

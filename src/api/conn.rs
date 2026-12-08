@@ -3,9 +3,8 @@ use godot::prelude::*;
 use crate::{
     api::{aslet::Aslet, task::AsletTask},
     backup::BackupRequest,
-    error::Error,
     tasks::Tasks,
-    types::Rows,
+    types::{SendParams, SendRows},
     worker::{Worker, messages::InputMessage},
 };
 
@@ -111,7 +110,7 @@ impl AsletConn {
     /// * `[FAILED, code, errmsg]`.
     #[func]
     fn batch_exec(&self, sql: GString, rows: Array<Variant>) -> Gd<AsletTask> {
-        let batch = crate::raw::RawBatch::from_rows(rows).map_err(Error::from);
+        let batch = SendRows::new(rows);
         let (task_ctx, task) = self.tasks.create(self.aslet.clone());
         self.worker.send(InputMessage::BatchExec(
             self.conn_id,
@@ -157,12 +156,13 @@ impl AsletConn {
     /// ```
     #[func]
     fn exec(&self, sql: GString, params: Array<Variant>) -> Gd<AsletTask> {
+        let params = SendParams::new(params);
         let (task_ctx, task) = self.tasks.create(self.aslet.clone());
         self.worker.send(InputMessage::Exec(
             self.conn_id,
             task_ctx,
             sql.into(),
-            params.into(),
+            params,
         ));
         task
     }
@@ -195,12 +195,13 @@ impl AsletConn {
     /// ```
     #[func]
     fn fetch(&self, sql: GString, params: Array<Variant>) -> Gd<AsletTask> {
+        let params = SendParams::new(params);
         let (task_ctx, task) = self.tasks.create(self.aslet.clone());
         self.worker.send(InputMessage::Fetch(
             self.conn_id,
             task_ctx,
             sql.into(),
-            params.into(),
+            params,
         ));
         task
     }
@@ -234,7 +235,7 @@ impl AsletConn {
     /// ```
     #[func]
     fn batch_fetch(&self, sql: GString, rows: Array<Variant>) -> Gd<AsletTask> {
-        let rows = Rows::try_from_array(rows).map_err(Error::from);
+        let rows = SendRows::new(rows);
         let (task_ctx, task) = self.tasks.create(self.aslet.clone());
         self.worker.send(InputMessage::BatchFetch(
             self.conn_id,

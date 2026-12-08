@@ -122,31 +122,6 @@ impl Aslet {
         }
     }
 
-    /// Benchmark-only: build a raw parameter batch and report its shape.
-    #[func]
-    fn _bench_build_batch(&self, rows: Array<Variant>) -> VarDictionary {
-        let start = Instant::now();
-        let result = crate::raw::RawBatch::from_rows(rows);
-        let elapsed = start.elapsed().as_micros() as i64;
-
-        let mut out = VarDictionary::new();
-        out.set("us", elapsed);
-        match result {
-            Ok(batch) => {
-                out.set("ok", true);
-                out.set("arena", batch.arena_len() as i64);
-                out.set("values", batch.values.len() as i64);
-                out.set("blobs", batch.blobs.len() as i64);
-                out.set("params", batch.params_per_row as i64);
-            }
-            Err(err) => {
-                out.set("ok", false);
-                out.set("error", err.to_string());
-            }
-        }
-        out
-    }
-
     /// Benchmark-only: bind a blob raw to an in-memory statement and report
     /// the elapsed time for `iterations` bind/step/reset cycles. With
     /// `read_bytes` the query compares the blob, so SQLite must read it.
