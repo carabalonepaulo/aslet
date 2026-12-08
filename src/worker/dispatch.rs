@@ -218,9 +218,10 @@ fn fetch(
     let result: Result<Array<godot::builtin::Variant>, Error> = (|| {
         bind_row(stmt, &params.values, &arena, &mut cursor)?;
         let mut rows = Array::new();
+        let mut values = Vec::with_capacity(stmt.column_count());
         loop {
             match stmt.step()? {
-                ffi::SQLITE_ROW => rows.push(&stmt.row().to_variant()),
+                ffi::SQLITE_ROW => rows.push(&stmt.row_from(&mut values).to_variant()),
                 _ => break,
             }
         }
@@ -352,6 +353,7 @@ fn batch_fetch_inner(
     let mut result: Array<godot::builtin::Variant> = Array::new();
     let mut counts = Vec::with_capacity(rows.rows.len());
     let mut params_per_row: Option<usize> = None;
+    let mut values = Vec::with_capacity(stmt.column_count());
 
     for row in rows.rows.iter_shared() {
         let row = row
@@ -377,7 +379,7 @@ fn batch_fetch_inner(
             loop {
                 match stmt.step()? {
                     ffi::SQLITE_ROW => {
-                        result.push(&stmt.row().to_variant());
+                        result.push(&stmt.row_from(&mut values).to_variant());
                         count += 1;
                     }
                     _ => break,

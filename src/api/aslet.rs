@@ -136,6 +136,23 @@ impl Aslet {
         crate::raw::bench_bind_blob(&blob, iterations.max(1) as usize, transient, read_bytes)
     }
 
+    /// Benchmark-only: run `sql` and materialize results at different levels.
+    #[func]
+    fn _bench_fetch(
+        &self,
+        path: GString,
+        sql: GString,
+        mode: i64,
+        iterations: i64,
+    ) -> VarDictionary {
+        crate::raw::bench_fetch(
+            &path.to_string(),
+            &sql.to_string(),
+            mode,
+            iterations.max(1) as usize,
+        )
+    }
+
     fn handle_msg(&self, msg: OutputMessage) {
         match msg {
             OutputMessage::Open(task_ctx, result) => match result {

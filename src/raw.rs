@@ -149,43 +149,61 @@ impl RawStmt {
         unsafe { ffi::sqlite3_changes64(self.db) }
     }
 
-    pub fn row(&self) -> VarArray {
-        let mut row = VarArray::new();
-        for index in 0..self.column_count() {
-            row.push(&self.column_value(index));
+    pub fn column_type(&self, index: usize) -> c_int {
+        unsafe { ffi::sqlite3_column_type(self.ptr, index as c_int) }
+    }
+
+    pub fn column_int64(&self, index: usize) -> i64 {
+        unsafe { ffi::sqlite3_column_int64(self.ptr, index as c_int) }
+    }
+
+    pub fn column_double(&self, index: usize) -> f64 {
+        unsafe { ffi::sqlite3_column_double(self.ptr, index as c_int) }
+    }
+
+    pub fn column_text(&self, index: usize) -> &[u8] {
+        let index = index as c_int;
+        let pointer = unsafe { ffi::sqlite3_column_text(self.ptr, index) };
+        let len = unsafe { ffi::sqlite3_column_bytes(self.ptr, index) } as usize;
+        if pointer.is_null() || len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(pointer, len) }
         }
-        row
+    }
+
+    pub fn column_blob(&self, index: usize) -> &[u8] {
+        let index = index as c_int;
+        let pointer = unsafe { ffi::sqlite3_column_blob(self.ptr, index) } as *const u8;
+        let len = unsafe { ffi::sqlite3_column_bytes(self.ptr, index) } as usize;
+        if pointer.is_null() || len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(pointer, len) }
+        }
+    }
+
+    /// Fills `values` with the current row and builds an `Array` from it.
+    ///
+    /// `values` is reused across rows, so this avoids one `Vec` allocation per
+    /// row while using the bulk `Array::from(&[Variant])` constructor.
+    pub fn row_from(&self, values: &mut Vec<Variant>) -> VarArray {
+        values.clear();
+        for index in 0..self.column_count() {
+            values.push(self.column_value(index));
+        }
+        VarArray::from(values.as_slice())
     }
 
     fn column_value(&self, index: usize) -> Variant {
-        let index = index as c_int;
-        match unsafe { ffi::sqlite3_column_type(self.ptr, index) } {
-            ffi::SQLITE_INTEGER => unsafe {
-                ffi::sqlite3_column_int64(self.ptr, index).to_variant()
-            },
-            ffi::SQLITE_FLOAT => unsafe {
-                ffi::sqlite3_column_double(self.ptr, index).to_variant()
-            },
+        match self.column_type(index) {
+            ffi::SQLITE_INTEGER => self.column_int64(index).to_variant(),
+            ffi::SQLITE_FLOAT => self.column_double(index).to_variant(),
             ffi::SQLITE_TEXT => {
-                let pointer = unsafe { ffi::sqlite3_column_text(self.ptr, index) };
-                let len = unsafe { ffi::sqlite3_column_bytes(self.ptr, index) } as usize;
-                let bytes: &[u8] = if pointer.is_null() || len == 0 {
-                    &[]
-                } else {
-                    unsafe { std::slice::from_raw_parts(pointer, len) }
-                };
-                GString::from(String::from_utf8_lossy(bytes).as_ref()).to_variant()
+                GString::from(String::from_utf8_lossy(self.column_text(index)).as_ref())
+                    .to_variant()
             }
-            ffi::SQLITE_BLOB => {
-                let pointer = unsafe { ffi::sqlite3_column_blob(self.ptr, index) } as *const u8;
-                let len = unsafe { ffi::sqlite3_column_bytes(self.ptr, index) } as usize;
-                let bytes: &[u8] = if pointer.is_null() || len == 0 {
-                    &[]
-                } else {
-                    unsafe { std::slice::from_raw_parts(pointer, len) }
-                };
-                PackedByteArray::from(bytes).to_variant()
-            }
+            ffi::SQLITE_BLOB => PackedByteArray::from(self.column_blob(index)).to_variant(),
             _ => Variant::nil(),
         }
     }
@@ -269,6 +287,112 @@ pub fn check_param_count(stmt: &RawStmt, expected: usize) -> Result<(), Error> {
         return Err(rusqlite::Error::InvalidParameterCount(expected, actual).into());
     }
     Ok(())
+}
+
+/// Benchmark-only: measures the fetch loop with different amounts of result
+/// materialization.
+///
+/// * 0 — step only, no column reads
+/// * 1 — full `row()` conversion (`Array` + `GString` + `PackedByteArray`)
+/// * 2 — scalars only (`sqlite3_column_int64/double`)
+/// * 3 — text columns converted to `GString`; blobs skipped
+/// * 4 — blob columns copied to `PackedByteArray`; text skipped
+pub fn bench_fetch(path: &str, sql: &str, mode: i64, iterations: usize) -> VarDictionary {
+    let mut out = VarDictionary::new();
+    let conn = match Connection::open(path) {
+        Ok(conn) => conn,
+        Err(err) => {
+            out.set("error", err.to_string());
+            return out;
+        }
+    };
+    let db = unsafe { conn.handle() };
+    let mut stmt = match RawStmt::prepare(db, sql) {
+        Ok(stmt) => stmt,
+        Err(err) => {
+            out.set("error", err.to_string());
+            return out;
+        }
+    };
+
+    let columns = stmt.column_count();
+    let mut rows = 0i64;
+    let mut checksum = 0i64;
+    let mut values: Vec<Variant> = Vec::with_capacity(columns);
+    let start = Instant::now();
+
+    for _ in 0..iterations {
+        loop {
+            match stmt.step() {
+                Ok(ffi::SQLITE_ROW) => {
+                    rows += 1;
+                    match mode {
+                        1 => {
+                            let row = stmt.row_from(&mut values);
+                            checksum += row.len() as i64;
+                        }
+                        2 => {
+                            for index in 0..columns {
+                                match stmt.column_type(index) {
+                                    ffi::SQLITE_INTEGER => checksum += stmt.column_int64(index),
+                                    ffi::SQLITE_FLOAT => {
+                                        checksum += stmt.column_double(index) as i64
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        3 => {
+                            for index in 0..columns {
+                                match stmt.column_type(index) {
+                                    ffi::SQLITE_TEXT => {
+                                        let text = GString::from(
+                                            String::from_utf8_lossy(stmt.column_text(index))
+                                                .as_ref(),
+                                        );
+                                        checksum += text.len() as i64;
+                                    }
+                                    ffi::SQLITE_INTEGER => checksum += stmt.column_int64(index),
+                                    ffi::SQLITE_FLOAT => {
+                                        checksum += stmt.column_double(index) as i64
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        4 => {
+                            for index in 0..columns {
+                                match stmt.column_type(index) {
+                                    ffi::SQLITE_BLOB => {
+                                        let bytes = PackedByteArray::from(stmt.column_blob(index));
+                                        checksum += bytes.len() as i64;
+                                    }
+                                    ffi::SQLITE_INTEGER => checksum += stmt.column_int64(index),
+                                    ffi::SQLITE_FLOAT => {
+                                        checksum += stmt.column_double(index) as i64
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(_) => break,
+                Err(err) => {
+                    out.set("error", err.to_string());
+                    return out;
+                }
+            }
+        }
+        let _ = stmt.reset();
+        stmt.clear_bindings();
+    }
+
+    out.set("us", start.elapsed().as_micros() as i64);
+    out.set("rows", rows);
+    out.set("checksum", checksum);
+    out
 }
 
 /// Benchmark-only: measure binding a blob with `SQLITE_STATIC` or
