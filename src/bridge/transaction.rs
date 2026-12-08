@@ -1,11 +1,8 @@
 use godot::prelude::*;
 
 use crate::{
-    bridge::{aslet::Aslet, task::AsletTask, tasks::Tasks},
-    runtime::{
-        TransactionState, Worker,
-        protocol::{InputMessage, SendParams},
-    },
+    bridge::{aslet::Aslet, send, task::AsletTask, tasks::Tasks},
+    runtime::{TransactionState, Worker, protocol::InputMessage},
 };
 
 /// Represents a database transaction.
@@ -67,15 +64,14 @@ impl AsletTransaction {
     /// ```
     #[func]
     fn exec(&self, sql: GString, params: Array<Variant>) -> Gd<AsletTask> {
-        let params = SendParams::new(params);
-        let (task_ctx, task) = self.tasks.create(self.aslet.clone());
-        self.worker.send(InputMessage::Exec(
+        send::exec(
+            &self.aslet,
             self.conn_id,
-            task_ctx,
-            sql.into(),
+            &self.worker,
+            &self.tasks,
+            sql,
             params,
-        ));
-        task
+        )
     }
 
     /// Executes a SQL query and retrieves rows.
@@ -105,15 +101,14 @@ impl AsletTransaction {
     /// ```
     #[func]
     fn fetch(&self, sql: GString, params: Array<Variant>) -> Gd<AsletTask> {
-        let params = SendParams::new(params);
-        let (task_ctx, task) = self.tasks.create(self.aslet.clone());
-        self.worker.send(InputMessage::Fetch(
+        send::fetch(
+            &self.aslet,
             self.conn_id,
-            task_ctx,
-            sql.into(),
+            &self.worker,
+            &self.tasks,
+            sql,
             params,
-        ));
-        task
+        )
     }
 
     /// Commits all changes made during the transaction.

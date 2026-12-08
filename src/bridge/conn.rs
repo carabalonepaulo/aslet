@@ -1,11 +1,11 @@
 use godot::prelude::*;
 
 use crate::{
-    bridge::{aslet::Aslet, task::AsletTask, tasks::Tasks},
+    bridge::{aslet::Aslet, send, task::AsletTask, tasks::Tasks},
     runtime::{
         Worker,
         ops::backup::BackupRequest,
-        protocol::{InputMessage, SendParams, SendRows},
+        protocol::{InputMessage, SendRows},
     },
 };
 
@@ -146,15 +146,14 @@ impl AsletConn {
     /// ```
     #[func]
     fn exec(&self, sql: GString, params: Array<Variant>) -> Gd<AsletTask> {
-        let params = SendParams::new(params);
-        let (task_ctx, task) = self.tasks.create(self.aslet.clone());
-        self.worker.send(InputMessage::Exec(
+        send::exec(
+            &self.aslet,
             self.conn_id,
-            task_ctx,
-            sql.into(),
+            &self.worker,
+            &self.tasks,
+            sql,
             params,
-        ));
-        task
+        )
     }
 
     /// Executes a SQL query and retrieves rows.
@@ -184,15 +183,14 @@ impl AsletConn {
     /// ```
     #[func]
     fn fetch(&self, sql: GString, params: Array<Variant>) -> Gd<AsletTask> {
-        let params = SendParams::new(params);
-        let (task_ctx, task) = self.tasks.create(self.aslet.clone());
-        self.worker.send(InputMessage::Fetch(
+        send::fetch(
+            &self.aslet,
             self.conn_id,
-            task_ctx,
-            sql.into(),
+            &self.worker,
+            &self.tasks,
+            sql,
             params,
-        ));
-        task
+        )
     }
 
     /// Runs a statement once per parameter row and returns all result rows.

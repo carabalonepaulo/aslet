@@ -1,6 +1,7 @@
 //! Raw statement wrapper used by the worker.
 
 use std::ffi::{CStr, CString, c_char, c_int};
+use std::ops::{Deref, DerefMut};
 use std::ptr;
 
 use godot::builtin::{GString, PackedByteArray, PackedStringArray, Variant, VariantType};
@@ -209,5 +210,59 @@ impl RawStmt {
 impl Drop for RawStmt {
     fn drop(&mut self) {
         unsafe { ffi::sqlite3_finalize(self.ptr) };
+    }
+}
+
+/// Resets and clears a statement when it goes out of scope.
+///
+/// `finish` propagates a reset error on the success path; `Drop` is the
+/// fallback for early returns and ignores reset errors there.
+pub struct ResetGuard<'a> {
+    stmt: &'a mut RawStmt,
+    armed: bool,
+}
+
+impl<'a> ResetGuard<'a> {
+    pub fn new(stmt: &'a mut RawStmt) -> Self {
+        Self { stmt, armed: true }
+    }
+
+    pub fn finish<T>(mut self, result: Result<T, Error>) -> Result<T, Error> {
+        self.armed = false;
+        let reset = self.stmt.reset();
+        self.stmt.clear_bindings();
+        match result {
+            Ok(value) => {
+                reset?;
+                Ok(value)
+            }
+            Err(err) => {
+                let _ = reset;
+                Err(err)
+            }
+        }
+    }
+}
+
+impl Deref for ResetGuard<'_> {
+    type Target = RawStmt;
+
+    fn deref(&self) -> &Self::Target {
+        self.stmt
+    }
+}
+
+impl DerefMut for ResetGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.stmt
+    }
+}
+
+impl Drop for ResetGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.stmt.reset();
+            self.stmt.clear_bindings();
+        }
     }
 }

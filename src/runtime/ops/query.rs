@@ -7,6 +7,7 @@ use crate::error::Error;
 use crate::runtime::protocol::{GodotRows, SendParams};
 use crate::runtime::session::{ConnState, get_conn_mut};
 use crate::sqlite::bind::{TextArena, bind_row, check_param_count};
+use crate::sqlite::statement::ResetGuard;
 
 pub fn exec(
     conn_pool: &mut Slab<ConnState>,
@@ -21,27 +22,17 @@ pub fn exec(
     let mut arena = TextArena::new();
     arena.encode_row(&params.values);
     let mut cursor = 0usize;
+    let mut guard = ResetGuard::new(stmt);
 
     let result: Result<i64, Error> = (|| {
-        bind_row(stmt, &params.values, &arena, &mut cursor)?;
-        match stmt.step()? {
+        bind_row(&mut guard, &params.values, &arena, &mut cursor)?;
+        match guard.step()? {
             ffi::SQLITE_ROW => Err(rusqlite::Error::ExecuteReturnedResults.into()),
-            _ => Ok(stmt.changes()),
+            _ => Ok(guard.changes()),
         }
     })();
 
-    let reset = stmt.reset();
-    stmt.clear_bindings();
-    match result {
-        Ok(value) => {
-            reset?;
-            Ok(value)
-        }
-        Err(err) => {
-            let _ = reset;
-            Err(err)
-        }
-    }
+    guard.finish(result)
 }
 
 pub fn fetch(
@@ -58,30 +49,23 @@ pub fn fetch(
     let mut arena = TextArena::new();
     arena.encode_row(&params.values);
     let mut cursor = 0usize;
+    let mut guard = ResetGuard::new(stmt);
 
     let result: Result<Array<godot::builtin::Variant>, Error> = (|| {
-        bind_row(stmt, &params.values, &arena, &mut cursor)?;
+        bind_row(&mut guard, &params.values, &arena, &mut cursor)?;
         let mut rows = Array::new();
-        let mut values = Vec::with_capacity(stmt.column_count());
+        let mut values = Vec::with_capacity(guard.column_count());
         loop {
-            match stmt.step()? {
-                ffi::SQLITE_ROW => rows.push(&stmt.row_from(&mut values).to_variant()),
+            match guard.step()? {
+                ffi::SQLITE_ROW => rows.push(&guard.row_from(&mut values).to_variant()),
                 _ => break,
             }
         }
         Ok(rows)
     })();
 
-    let reset = stmt.reset();
-    stmt.clear_bindings();
-    match result {
-        Ok(rows) => {
-            reset?;
-            Ok(GodotRows { rows, columns })
-        }
-        Err(err) => {
-            let _ = reset;
-            Err(err)
-        }
+    match guard.finish(result) {
+        Ok(rows) => Ok(GodotRows { rows, columns }),
+        Err(err) => Err(err),
     }
 }
