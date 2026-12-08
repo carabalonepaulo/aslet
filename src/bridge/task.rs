@@ -12,7 +12,7 @@ use crate::{
 /// Represents an asynchronous operation in progress.
 ///
 /// An `AsletTask` can be canceled before it completes, and will emit
-/// the [`done`] signal once finished.
+/// the [signal done] signal once finished.
 #[derive(GodotClass)]
 #[class(no_init, base=RefCounted)]
 pub struct AsletTask {
@@ -24,13 +24,15 @@ pub struct AsletTask {
 #[godot_api]
 impl AsletTask {
     /// Emitted when the task finishes execution.
-    /// The `result` is an array where:
-    /// - the first element is `OK` or `FAILED`,
-    /// - if the first element is `OK`, the second element contains the operation's data.
+    ///
+    /// `result` is an [Array] with one of the following forms:
+    ///
+    /// * `[OK, ...]` — the operation succeeded; the remaining elements depend on the operation.
+    /// * `[FAILED, code, errmsg]` — the operation failed. `code` is an `int` representing the error type, and `errmsg` is a `String` describing the error.
     #[signal]
     fn done(result: Variant);
 
-    /// Creates a new [`AsletTask`] with the given internal state.
+    /// Creates a new [AsletTask] with the given internal state.
     pub fn new(aslet: Gd<Aslet>, ctx: TaskContext) -> Gd<Self> {
         Gd::from_init_fn(|base| Self { aslet, ctx, base })
     }
@@ -39,7 +41,7 @@ impl AsletTask {
     ///
     /// Returns:
     /// - `OK` if the task was successfully canceled.
-    /// - `FAILED` if the task was already running or finished.
+    /// - `FAILED` if the task was already started or finished.
     #[func]
     pub fn cancel(&self) -> godot::global::Error {
         if self.ctx.cancel() {
@@ -56,9 +58,9 @@ impl AsletTask {
     /// the calling thread is acceptable or desired.
     ///
     /// This function blocks the current thread until the underlying asynchronous
-    /// operation associated with this [`AsletTask`] finishes execution.  
-    /// When the task emits the `"done"` signal, the function returns the result
-    /// provided by that signal as a [`VariantArray`].
+    /// operation associated with this [AsletTask] finishes execution.  
+    /// When the task emits [signal done], the function returns the result
+    /// provided by that signal as an [Array].
     ///
     /// For general use in Godot, especially within the game loop or UI interactions,
     /// it is strongly recommended to use Godot's `await task.done` mechanism
@@ -66,7 +68,7 @@ impl AsletTask {
     ///
     /// # Returns
     ///
-    /// Returns a [`VariantArray`] representing the result emitted by the task:
+    /// Returns an [Array] representing the result emitted by the task:
     ///
     /// * `[OK, ...]` — task completed successfully. The remaining elements depend on the specific operation.  
     /// * `[FAILED, code, errmsg]` — task failed. `code` is an `int` representing the error type, and `errmsg` is a `String` describing the error.
@@ -82,7 +84,7 @@ impl AsletTask {
     /// ```gdscript
     /// var result := task.wait()
     /// if result[0] == FAILED:
-    ///     push_error(result[1])
+    ///     push_error(result[2])
     /// else:
     ///     print("Task finished:", result)
     /// ```
