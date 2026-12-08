@@ -14,6 +14,9 @@ use crate::sqlite::statement::RawStmt;
 /// * 2 — scalars only (`sqlite3_column_int64/double`)
 /// * 3 — text columns converted to `GString`; blobs skipped
 /// * 4 — blob columns copied to `PackedByteArray`; text skipped
+/// * 5 — flat `Vec<Variant>` then `Array::from`
+/// * 6 — push values directly into a `VarArray`
+/// * 7 — flat `Vec<Variant>` with a 1024-row capacity hint
 pub fn bench_fetch(path: &str, sql: &str, mode: i64, iterations: usize) -> VarDictionary {
     let mut out = VarDictionary::new();
     let conn = match Connection::open(path) {
@@ -39,6 +42,43 @@ pub fn bench_fetch(path: &str, sql: &str, mode: i64, iterations: usize) -> VarDi
     let start = Instant::now();
 
     for _ in 0..iterations {
+        if matches!(mode, 5 | 6 | 7) {
+            let mut flat: Vec<Variant> = if mode == 7 {
+                Vec::with_capacity(columns.saturating_mul(1024))
+            } else {
+                Vec::new()
+            };
+            let mut array = VarArray::new();
+
+            loop {
+                match stmt.step() {
+                    Ok(ffi::SQLITE_ROW) => {
+                        rows += 1;
+                        if mode == 6 {
+                            stmt.push_row_to_array(&mut array);
+                        } else {
+                            stmt.push_row_values(&mut flat);
+                        }
+                    }
+                    Ok(_) => break,
+                    Err(err) => {
+                        out.set("error", err.to_string());
+                        return out;
+                    }
+                }
+            }
+
+            if mode == 6 {
+                checksum += array.len() as i64;
+            } else {
+                checksum += VarArray::from(flat.as_slice()).len() as i64;
+            }
+
+            let _ = stmt.reset();
+            stmt.clear_bindings();
+            continue;
+        }
+
         loop {
             match stmt.step() {
                 Ok(ffi::SQLITE_ROW) => {

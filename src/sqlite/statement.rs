@@ -210,6 +210,13 @@ impl RawStmt {
         }
     }
 
+    /// Appends the current row's values directly to a Godot array.
+    pub fn push_row_to_array(&self, out: &mut VarArray) {
+        for index in 0..self.column_count() {
+            out.push(&self.column_value(index));
+        }
+    }
+
     fn column_value(&self, index: usize) -> Variant {
         match self.column_type(index) {
             ffi::SQLITE_INTEGER => self.column_int64(index).to_variant(),
