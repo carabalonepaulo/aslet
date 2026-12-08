@@ -147,6 +147,13 @@ impl Aslet {
         out
     }
 
+    /// Benchmark-only: bind a blob raw to an in-memory statement and report
+    /// the elapsed time for `iterations` bind/step/reset cycles.
+    #[func]
+    fn _bench_bind_blob(&self, blob: PackedByteArray, iterations: i64, transient: bool) -> i64 {
+        crate::raw::bench_bind_blob(&blob, iterations.max(1) as usize, transient)
+    }
+
     fn handle_msg(&self, msg: OutputMessage) {
         match msg {
             OutputMessage::Open(task_ctx, result) => match result {

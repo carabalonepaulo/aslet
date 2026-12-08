@@ -8,6 +8,7 @@
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::fmt;
 use std::ptr;
+use std::time::Instant;
 
 use godot::builtin::{Array, GString, PackedByteArray, Variant, VariantType};
 use rusqlite::{Connection, ffi};
@@ -158,6 +159,67 @@ impl RawBatch {
     }
 }
 
+pub fn bench_bind_blob(blob: &PackedByteArray, iterations: usize, transient: bool) -> i64 {
+    let conn = match Connection::open_in_memory() {
+        Ok(conn) => conn,
+        Err(_) => return -1,
+    };
+    let db = unsafe { conn.handle() };
+    let mut stmt = ptr::null_mut();
+    let rc = unsafe {
+        ffi::sqlite3_prepare_v3(
+            db,
+            c"select length(?1)".as_ptr(),
+            -1,
+            0,
+            &mut stmt,
+            ptr::null_mut(),
+        )
+    };
+    if rc != ffi::SQLITE_OK {
+        return -1;
+    }
+    let _stmt = StmtGuard(stmt);
+
+    let bytes = blob.as_slice();
+    let destructor = if transient {
+        ffi::SQLITE_TRANSIENT()
+    } else {
+        ffi::SQLITE_STATIC()
+    };
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let rc = if bytes.is_empty() {
+            unsafe { ffi::sqlite3_bind_zeroblob64(stmt, 1, 0) }
+        } else {
+            unsafe {
+                ffi::sqlite3_bind_blob64(
+                    stmt,
+                    1,
+                    bytes.as_ptr().cast(),
+                    bytes.len() as u64,
+                    destructor,
+                )
+            }
+        };
+        if rc != ffi::SQLITE_OK {
+            return -1;
+        }
+        if unsafe { ffi::sqlite3_step(stmt) } != ffi::SQLITE_ROW {
+            return -1;
+        }
+        let length = unsafe { ffi::sqlite3_column_int64(stmt, 0) };
+        if length != bytes.len() as i64 {
+            return -1;
+        }
+        if unsafe { ffi::sqlite3_reset(stmt) } != ffi::SQLITE_OK {
+            return -1;
+        }
+        unsafe { ffi::sqlite3_clear_bindings(stmt) };
+    }
+    start.elapsed().as_micros() as i64
+}
+
 pub fn exec_batch(conn: &Connection, sql: &str, batch: &RawBatch) -> rusqlite::Result<i64> {
     let db = unsafe { conn.handle() };
     if db.is_null() {
@@ -180,16 +242,8 @@ pub fn exec_batch(conn: &Connection, sql: &str, batch: &RawBatch) -> rusqlite::R
     let mut tx = TxGuard { db, active: true };
 
     let mut stmt = ptr::null_mut();
-    let rc = unsafe {
-        ffi::sqlite3_prepare_v3(
-            db,
-            sql_c.as_ptr(),
-            -1,
-            0,
-            &mut stmt,
-            ptr::null_mut(),
-        )
-    };
+    let rc =
+        unsafe { ffi::sqlite3_prepare_v3(db, sql_c.as_ptr(), -1, 0, &mut stmt, ptr::null_mut()) };
     if rc != ffi::SQLITE_OK {
         return Err(sqlite_error(db, rc));
     }
@@ -297,7 +351,11 @@ fn sqlite_error(db: *mut ffi::sqlite3, fallback: c_int) -> rusqlite::Error {
         .into_owned();
     rusqlite::Error::SqliteFailure(
         ffi::Error::new(code),
-        if message.is_empty() { None } else { Some(message) },
+        if message.is_empty() {
+            None
+        } else {
+            Some(message)
+        },
     )
 }
 
