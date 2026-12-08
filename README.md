@@ -53,6 +53,9 @@ func _ready() -> void:
     result = await db.batch_insert('insert into users (name) values (?1)', names).done
     assert(result[0] == OK)
 
+    # batch_exec/batch_insert is the throughput path: one worker round trip for
+    # the whole batch. One exec per row is only useful for per-row progress.
+
     # the third value of the return from fetch is a PackedStringArray
     # containing all queried column names
     result = await db.fetch("select * from users", []).done
