@@ -2,13 +2,14 @@ use crate::{
     api::transaction::TransactionState,
     backup::{BackupRequest, BackupState},
     error::Error,
+    raw::RawBatch,
     tasks::TaskContext,
     types::{Columns, Row, Rows},
 };
 
 pub enum InputMessage {
     Open(TaskContext, String),
-    BatchExec(usize, TaskContext, String, Rows),
+    BatchExec(usize, TaskContext, String, Result<RawBatch, Error>),
     Exec(usize, TaskContext, String, Row),
     Fetch(usize, TaskContext, String, Row),
 

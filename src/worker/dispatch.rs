@@ -56,12 +56,12 @@ pub fn message_loop(input_receiver: Receiver<InputMessage>, output_sender: Sende
                     OutputMessage::TransactionCommitted
                 );
             }
-            InputMessage::BatchExec(conn_id, ctx, query, rows) => {
-                handle!(
-                    ctx,
-                    batch_insert(&mut conn_pool, conn_id, rows, query),
-                    OutputMessage::Exec
-                );
+            InputMessage::BatchExec(conn_id, ctx, query, batch) => {
+                let result = match batch {
+                    Ok(batch) => exec_batch(&conn_pool, conn_id, &query, &batch),
+                    Err(err) => Err(err),
+                };
+                handle!(ctx, result, OutputMessage::Exec);
             }
             InputMessage::Exec(conn_id, ctx, query, params) => {
                 handle!(
@@ -108,13 +108,14 @@ fn get_conn(conn_pool: &Slab<Connection>, conn_id: usize) -> Result<&Connection,
         .ok_or_else(|| InternalError::InvalidConnection(conn_id).into())
 }
 
-fn get_conn_mut(
-    conn_pool: &mut Slab<Connection>,
+fn exec_batch(
+    conn_pool: &Slab<Connection>,
     conn_id: usize,
-) -> Result<&mut Connection, Error> {
-    conn_pool
-        .get_mut(conn_id)
-        .ok_or_else(|| InternalError::InvalidConnection(conn_id).into())
+    query: &str,
+    batch: &crate::raw::RawBatch,
+) -> Result<i64, Error> {
+    let conn = get_conn(conn_pool, conn_id)?;
+    crate::raw::exec_batch(conn, query, batch).map_err(Error::from)
 }
 
 fn open(conn_pool: &mut Slab<Connection>, path: String) -> Result<(usize, String), Error> {
@@ -128,29 +129,6 @@ fn begin_transaction(conn_pool: &mut Slab<Connection>, path: String) -> Result<u
     conn.execute("BEGIN TRANSACTION;", [])?;
     let conn_id = conn_pool.insert(conn);
     Ok(conn_id)
-}
-
-fn batch_insert(
-    conn_pool: &mut Slab<Connection>,
-    conn_id: usize,
-    rows: Rows,
-    query: String,
-) -> Result<i64, Error> {
-    let conn = get_conn_mut(conn_pool, conn_id)?;
-    let tx = conn.transaction()?;
-    let mut affected = 0;
-
-    {
-        let mut stmt = tx.prepare(&query)?;
-        for row in rows.as_ref().iter() {
-            let params: Vec<&dyn ToSql> = row.as_ref().iter().map(|v| v as &dyn ToSql).collect();
-            let n = stmt.execute(params.as_slice())?;
-            affected += n;
-        }
-    };
-
-    tx.commit()?;
-    Ok(affected as i64)
 }
 
 fn exec(

@@ -124,15 +124,12 @@ impl Aslet {
 
     /// Benchmark-only: build a raw parameter batch and report its shape.
     #[func]
-    fn _bench_build_batch(&self, rows: Array<Variant>, mode: i64) -> Dictionary {
+    fn _bench_build_batch(&self, rows: Array<Variant>) -> VarDictionary {
         let start = Instant::now();
-        let result = crate::raw::RawBatch::from_rows(
-            rows,
-            crate::raw::BuildMode::from_i64(mode),
-        );
+        let result = crate::raw::RawBatch::from_rows(rows);
         let elapsed = start.elapsed().as_micros() as i64;
 
-        let mut out = Dictionary::new();
+        let mut out = VarDictionary::new();
         out.set("us", elapsed);
         match result {
             Ok(batch) => {

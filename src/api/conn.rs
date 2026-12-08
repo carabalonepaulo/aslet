@@ -3,6 +3,7 @@ use godot::prelude::*;
 use crate::{
     api::{aslet::Aslet, task::AsletTask},
     backup::BackupRequest,
+    error::Error,
     tasks::Tasks,
     worker::{Worker, messages::InputMessage},
 };
@@ -109,12 +110,13 @@ impl AsletConn {
     /// * `[FAILED, code, errmsg]`.
     #[func]
     fn batch_exec(&self, sql: GString, rows: Array<Variant>) -> Gd<AsletTask> {
+        let batch = crate::raw::RawBatch::from_rows(rows).map_err(Error::from);
         let (task_ctx, task) = self.tasks.create(self.aslet.clone());
         self.worker.send(InputMessage::BatchExec(
             self.conn_id,
             task_ctx,
             sql.into(),
-            rows.into(),
+            batch,
         ));
         task
     }

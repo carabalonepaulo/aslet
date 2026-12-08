@@ -2,36 +2,17 @@
 //!
 //! The batch is built on the main thread as one flat value array plus one UTF-8
 //! arena. Text is converted once (Godot strings are UTF-32, SQLite text is
-//! UTF-8/UTF-16); blobs keep a COW `PackedByteArray` handle. The worker can
-//! then bind text/blob with `SQLITE_STATIC` and no extra copies.
+//! UTF-8/UTF-16); blobs keep a COW `PackedByteArray` handle. The worker binds
+//! text/blob with `SQLITE_STATIC` and no extra copies.
 
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::fmt;
+use std::ptr;
 
 use godot::builtin::{Array, GString, PackedByteArray, Variant, VariantType};
+use rusqlite::{Connection, ffi};
 
-use crate::types::SendPacked;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BuildMode {
-    /// Reserve `sum(GString::length())` bytes. Exact for ASCII, may grow for
-    /// non-ASCII.
-    LowerBound = 0,
-    /// Scan `char::len_utf8()` first and reserve the exact UTF-8 size.
-    Exact = 1,
-    /// Reserve `sum(GString::length()) * 4` bytes, one encode pass.
-    Upper4x = 2,
-}
-
-impl BuildMode {
-    pub fn from_i64(value: i64) -> Self {
-        match value {
-            0 => Self::LowerBound,
-            1 => Self::Exact,
-            2 => Self::Upper4x,
-            _ => Self::Exact,
-        }
-    }
-}
+use crate::error::{Error, InternalError};
 
 #[derive(Debug)]
 pub enum BuildError {
@@ -50,8 +31,22 @@ impl fmt::Display for BuildError {
     }
 }
 
+impl From<BuildError> for InternalError {
+    fn from(value: BuildError) -> Self {
+        match value {
+            BuildError::Unsupported(ty) => InternalError::UnsupportedVariantType(ty),
+            BuildError::InvalidRow | BuildError::RaggedRows => InternalError::InvalidBatch,
+        }
+    }
+}
+
+impl From<BuildError> for Error {
+    fn from(value: BuildError) -> Self {
+        Self::Internal(value.into())
+    }
+}
+
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum RawValue {
     Null,
     Int(i64),
@@ -61,23 +56,26 @@ pub enum RawValue {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub struct RawBatch {
     pub rows: usize,
     pub params_per_row: usize,
     pub values: Vec<RawValue>,
     pub text_arena: Vec<u8>,
-    pub blobs: Vec<SendPacked>,
+    pub blobs: Vec<PackedByteArray>,
 }
 
+// SAFETY: the batch is moved to exactly one worker thread. PackedByteArray uses
+// atomic COW references; the original may be mutated safely.
+unsafe impl Send for RawBatch {}
+
 impl RawBatch {
-    pub fn from_rows(rows: Array<Variant>, mode: BuildMode) -> Result<Self, BuildError> {
+    pub fn from_rows(rows: Array<Variant>) -> Result<Self, BuildError> {
         let row_count = rows.len();
         let mut params_per_row = 0usize;
         let mut blob_count = 0usize;
         let mut text_capacity = 0usize;
 
-        // First pass: validate shape, count blobs, estimate/count text bytes.
+        // First pass: validate shape, count blobs, lower-bound text size.
         for (index, row_variant) in rows.iter_shared().enumerate() {
             let row = row_variant
                 .try_to::<Array<Variant>>()
@@ -94,14 +92,9 @@ impl RawBatch {
                     VariantType::PACKED_BYTE_ARRAY => blob_count += 1,
                     VariantType::STRING => {
                         let text: GString = value.to();
-                        text_capacity += match mode {
-                            BuildMode::Exact => {
-                                text.chars().iter().map(|ch| ch.len_utf8()).sum::<usize>()
-                            }
-                            BuildMode::LowerBound | BuildMode::Upper4x => {
-                                text.len() as usize
-                            }
-                        };
+                        // Codepoints, not bytes. Exact for ASCII; Unicode may
+                        // grow the arena once during encoding.
+                        text_capacity += text.len();
                     }
                     VariantType::INT
                     | VariantType::FLOAT
@@ -112,16 +105,11 @@ impl RawBatch {
             }
         }
 
-        let arena_capacity = match mode {
-            BuildMode::Upper4x => text_capacity.saturating_mul(4),
-            BuildMode::LowerBound | BuildMode::Exact => text_capacity,
-        };
-
         let mut batch = Self {
             rows: row_count,
             params_per_row,
             values: Vec::with_capacity(row_count.saturating_mul(params_per_row)),
-            text_arena: Vec::with_capacity(arena_capacity),
+            text_arena: Vec::with_capacity(text_capacity),
             blobs: Vec::with_capacity(blob_count),
         };
 
@@ -153,7 +141,7 @@ impl RawBatch {
                     VariantType::PACKED_BYTE_ARRAY => {
                         let bytes: PackedByteArray = value.to();
                         let index = batch.blobs.len() as u32;
-                        batch.blobs.push(SendPacked(bytes));
+                        batch.blobs.push(bytes);
                         RawValue::Blob(index)
                     }
                     ty => return Err(BuildError::Unsupported(ty)),
@@ -167,5 +155,198 @@ impl RawBatch {
 
     pub fn arena_len(&self) -> usize {
         self.text_arena.len()
+    }
+}
+
+pub fn exec_batch(conn: &Connection, sql: &str, batch: &RawBatch) -> rusqlite::Result<i64> {
+    let db = unsafe { conn.handle() };
+    if db.is_null() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+
+    let sql_c = CString::new(sql).map_err(rusqlite::Error::NulError)?;
+    let rc = unsafe {
+        ffi::sqlite3_exec(
+            db,
+            c"BEGIN".as_ptr(),
+            None,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if rc != ffi::SQLITE_OK {
+        return Err(sqlite_error(db, rc));
+    }
+    let mut tx = TxGuard { db, active: true };
+
+    let mut stmt = ptr::null_mut();
+    let rc = unsafe {
+        ffi::sqlite3_prepare_v3(
+            db,
+            sql_c.as_ptr(),
+            -1,
+            0,
+            &mut stmt,
+            ptr::null_mut(),
+        )
+    };
+    if rc != ffi::SQLITE_OK {
+        return Err(sqlite_error(db, rc));
+    }
+    let _stmt = StmtGuard(stmt);
+
+    let param_count = unsafe { ffi::sqlite3_bind_parameter_count(stmt) } as usize;
+    if param_count != batch.params_per_row {
+        return Err(rusqlite::Error::InvalidParameterCount(
+            batch.params_per_row,
+            param_count,
+        ));
+    }
+    let expected_values = batch.rows.saturating_mul(batch.params_per_row);
+    if batch.values.len() != expected_values {
+        return Err(rusqlite::Error::InvalidParameterCount(
+            batch.values.len(),
+            expected_values,
+        ));
+    }
+
+    let mut affected = 0i64;
+    for row in 0..batch.rows {
+        let base = row * batch.params_per_row;
+        for column in 0..batch.params_per_row {
+            let index = (column + 1) as c_int;
+            let rc = bind_value(stmt, index, &batch.values[base + column], batch);
+            if rc != ffi::SQLITE_OK {
+                return Err(sqlite_error(db, rc));
+            }
+        }
+
+        let rc = unsafe { ffi::sqlite3_step(stmt) };
+        if rc == ffi::SQLITE_ROW {
+            return Err(rusqlite::Error::ExecuteReturnedResults);
+        }
+        if rc != ffi::SQLITE_DONE {
+            return Err(sqlite_error(db, rc));
+        }
+
+        affected += unsafe { ffi::sqlite3_changes64(db) };
+
+        let rc = unsafe { ffi::sqlite3_reset(stmt) };
+        if rc != ffi::SQLITE_OK {
+            return Err(sqlite_error(db, rc));
+        }
+        unsafe { ffi::sqlite3_clear_bindings(stmt) };
+    }
+
+    tx.commit()?;
+    Ok(affected)
+}
+
+fn bind_value(
+    stmt: *mut ffi::sqlite3_stmt,
+    index: c_int,
+    value: &RawValue,
+    batch: &RawBatch,
+) -> c_int {
+    match value {
+        RawValue::Null => unsafe { ffi::sqlite3_bind_null(stmt, index) },
+        RawValue::Int(v) => unsafe { ffi::sqlite3_bind_int64(stmt, index, *v) },
+        RawValue::Real(v) => unsafe { ffi::sqlite3_bind_double(stmt, index, *v) },
+        RawValue::Text { start, len } => {
+            let text = &batch.text_arena[*start..*start + *len];
+            let pointer: *const c_char = if text.is_empty() {
+                c"".as_ptr()
+            } else {
+                text.as_ptr().cast()
+            };
+            unsafe {
+                ffi::sqlite3_bind_text64(
+                    stmt,
+                    index,
+                    pointer,
+                    *len as u64,
+                    ffi::SQLITE_STATIC(),
+                    ffi::SQLITE_UTF8 as u8,
+                )
+            }
+        }
+        RawValue::Blob(blob_index) => {
+            let bytes = batch.blobs[*blob_index as usize].as_slice();
+            if bytes.is_empty() {
+                unsafe { ffi::sqlite3_bind_zeroblob64(stmt, index, 0) }
+            } else {
+                unsafe {
+                    ffi::sqlite3_bind_blob64(
+                        stmt,
+                        index,
+                        bytes.as_ptr().cast(),
+                        bytes.len() as u64,
+                        ffi::SQLITE_STATIC(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn sqlite_error(db: *mut ffi::sqlite3, fallback: c_int) -> rusqlite::Error {
+    let extended = unsafe { ffi::sqlite3_extended_errcode(db) };
+    let code = if extended != 0 { extended } else { fallback };
+    let message = unsafe { CStr::from_ptr(ffi::sqlite3_errmsg(db)) }
+        .to_string_lossy()
+        .into_owned();
+    rusqlite::Error::SqliteFailure(
+        ffi::Error::new(code),
+        if message.is_empty() { None } else { Some(message) },
+    )
+}
+
+struct StmtGuard(*mut ffi::sqlite3_stmt);
+
+impl Drop for StmtGuard {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::sqlite3_finalize(self.0);
+        }
+    }
+}
+
+struct TxGuard {
+    db: *mut ffi::sqlite3,
+    active: bool,
+}
+
+impl TxGuard {
+    fn commit(&mut self) -> rusqlite::Result<()> {
+        let rc = unsafe {
+            ffi::sqlite3_exec(
+                self.db,
+                c"COMMIT".as_ptr(),
+                None,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if rc != ffi::SQLITE_OK {
+            return Err(sqlite_error(self.db, rc));
+        }
+        self.active = false;
+        Ok(())
+    }
+}
+
+impl Drop for TxGuard {
+    fn drop(&mut self) {
+        if self.active {
+            unsafe {
+                ffi::sqlite3_exec(
+                    self.db,
+                    c"ROLLBACK".as_ptr(),
+                    None,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                );
+            }
+        }
     }
 }

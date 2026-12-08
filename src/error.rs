@@ -12,6 +12,7 @@ pub enum InternalError {
     TaskCanceled,
     Unreachable,
     UnsupportedVariantType(VariantType),
+    InvalidBatch,
 }
 
 impl From<&InternalError> for i64 {
@@ -23,6 +24,7 @@ impl From<&InternalError> for i64 {
                 InternalError::TaskCanceled => 3,
                 InternalError::Unreachable => 4,
                 InternalError::UnsupportedVariantType(_) => 5,
+                InternalError::InvalidBatch => 6,
             }
     }
 }
@@ -39,6 +41,7 @@ impl Display for InternalError {
             InternalError::UnsupportedVariantType(ty) => {
                 write!(f, "unsupported variant type: {:?}", ty)
             }
+            InternalError::InvalidBatch => write!(f, "invalid batch parameters"),
         }
     }
 }
