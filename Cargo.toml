@@ -14,3 +14,8 @@ godot = { git = "https://github.com/godot-rust/gdext", branch = "master", featur
 rusqlite = { version = "0.37.0", features = ["bundled", "backup"] }
 crossbeam = "0.8.4"
 slab = "0.4.11"
+
+# Keep bundled SQLite optimized in debug builds; otherwise the editor
+# extension spends most of its time in unoptimized C.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2

@@ -3,44 +3,233 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build on ${{ matrix.os }}
+  desktop:
+    name: Desktop (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - platform: windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
+            binary: aslet.dll
+            debug_binary: aslet.windows.template_debug.x86_64.dll
+            release_binary: aslet.windows.template_release.x86_64.dll
+          - platform: linux
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
+            binary: libaslet.so
+            debug_binary: libaslet.linux.template_debug.x86_64.so
+            release_binary: libaslet.linux.template_release.x86_64.so
+          - platform: macos
+            os: macos-latest
+            target: universal
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            binary: libaslet.dylib
+            debug_binary: libaslet.macos.template_debug.dylib
+            release_binary: libaslet.macos.template_release.dylib
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
       - name: Setup Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
+          targets: ${{ matrix.rust_targets }}
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
 
       - name: Build
-        run: cargo build --release --verbose
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            cargo build --locked --target aarch64-apple-darwin
+            cargo build --locked --target x86_64-apple-darwin
+            cargo build --release --locked --target aarch64-apple-darwin
+            cargo build --release --locked --target x86_64-apple-darwin
+          else
+            cargo build --locked --target "${{ matrix.target }}"
+            cargo build --release --locked --target "${{ matrix.target }}"
+          fi
 
-      - name: Upload Linux Binaries
-        if: matrix.os == 'ubuntu-latest'
+      - name: Stage addon binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p addons/aslet/bin
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            lipo -create \
+              target/aarch64-apple-darwin/debug/libaslet.dylib \
+              target/x86_64-apple-darwin/debug/libaslet.dylib \
+              -output "addons/aslet/bin/${{ matrix.debug_binary }}"
+            lipo -create \
+              target/aarch64-apple-darwin/release/libaslet.dylib \
+              target/x86_64-apple-darwin/release/libaslet.dylib \
+              -output "addons/aslet/bin/${{ matrix.release_binary }}"
+            codesign --force --sign - "addons/aslet/bin/${{ matrix.debug_binary }}"
+            codesign --force --sign - "addons/aslet/bin/${{ matrix.release_binary }}"
+          else
+            cp "target/${{ matrix.target }}/debug/${{ matrix.binary }}" "addons/aslet/bin/${{ matrix.debug_binary }}"
+            cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "addons/aslet/bin/${{ matrix.release_binary }}"
+          fi
+
+      - name: Setup Godot
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: 4.7.2
+          use-dotnet: false
+          include-templates: false
+
+      - name: Install Godot dependencies
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1 libxcursor1 libxinerama1 libxi6 libxrandr2 libgl1 libasound2
+
+      - name: Smoke test addon
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p smoke
+          cp -r addons smoke/addons
+          cat > smoke/project.godot <<'EOF'
+          config_version=5
+
+          [application]
+
+          config/name="aslet-smoke"
+          EOF
+          cat > smoke/smoke.gd <<'EOF'
+          extends SceneTree
+
+          func _init() -> void:
+              for type_name in ["Aslet", "AsletConn", "AsletTransaction", "AsletTask"]:
+                  if not ClassDB.class_exists(type_name):
+                      push_error("missing class: " + type_name)
+                      quit(1)
+                      return
+
+              var aslet := Aslet.new()
+              var opened: Array = aslet.open("user://aslet-smoke.db").wait()
+              if opened[0] != OK:
+                  push_error("open failed: %s" % [opened])
+                  quit(1)
+                  return
+
+              var conn := opened[1] as AsletConn
+              var created: Array = conn.exec("create table if not exists smoke (id integer)", []).wait()
+              if created[0] != OK:
+                  push_error("exec failed: %s" % [created])
+                  quit(1)
+                  return
+
+              print("aslet smoke: ok")
+              quit(0)
+          EOF
+          # Headless --import crashes on Godot 4.7.2 after writing this list;
+          # the extension list is all the smoke project needs.
+          mkdir -p smoke/.godot
+          echo "res://addons/aslet/aslet.gdextension" > smoke/.godot/extension_list.cfg
+          godot --headless --path smoke --script res://smoke.gd
+
+      - name: Upload platform binaries
         uses: actions/upload-artifact@v4
         with:
-          name: aslet-linux-${{ runner.arch }}.zip
-          path: target/release/libaslet.so
+          name: addon-${{ matrix.platform }}
+          path: addons/aslet/bin/*
+          if-no-files-found: error
 
-      - name: Upload Windows Binaries
-        if: matrix.os == 'windows-latest'
+  package:
+    name: Package addon
+    needs: desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download platform binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: addon-*
+          path: addons/aslet/bin
+          merge-multiple: true
+
+      - name: Validate binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=(
+            aslet.windows.template_debug.x86_64.dll
+            aslet.windows.template_release.x86_64.dll
+            libaslet.linux.template_debug.x86_64.so
+            libaslet.linux.template_release.x86_64.so
+            libaslet.macos.template_debug.dylib
+            libaslet.macos.template_release.dylib
+          )
+          for file in "${expected[@]}"; do
+            test -f "addons/aslet/bin/${file}" || { echo "missing: ${file}"; exit 1; }
+          done
+
+      - name: Assemble addon
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp LICENSE addons/aslet/LICENSE.md
+          cp README.md addons/aslet/README.md
+          cp ERRORS.md addons/aslet/ERRORS.md
+          rm -f addons/aslet/bin/.gitkeep
+
+          version=$(grep -m1 '^version = ' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" != "v${version}" ]]; then
+            echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}"
+            exit 1
+          fi
+
+          echo "VERSION=${version}" >> "${GITHUB_ENV}"
+          zip -r "aslet-${version}-addon.zip" addons/aslet
+          sha256sum "aslet-${version}-addon.zip" > SHA256SUMS.txt
+
+      - name: Upload addon
         uses: actions/upload-artifact@v4
         with:
-          name: aslet-windows-${{ runner.arch }}.zip
-          path: target/release/aslet.dll
+          name: aslet-addon
+          path: |
+            aslet-*-addon.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
 
-      - name: Upload macOS Binaries
-        if: matrix.os == 'macos-latest'
-        uses: actions/upload-artifact@v4
+      - name: Create draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
         with:
-          name: aslet-macos-${{ runner.arch }}.zip
-          path: target/release/libaslet.dylib
+          draft: true
+          generate_release_notes: true
+          files: |
+            aslet-*-addon.zip
+            SHA256SUMS.txt

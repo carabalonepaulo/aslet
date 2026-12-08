@@ -1,1 +1,3 @@
 /target
+/addons/aslet/bin/*
+!/addons/aslet/bin/.gitkeep

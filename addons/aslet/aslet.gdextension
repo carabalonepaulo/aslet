@@ -1,0 +1,14 @@
+[configuration]
+
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = "4.7"
+reloadable = false
+
+[libraries]
+
+windows.debug.x86_64 = "res://addons/aslet/bin/aslet.windows.template_debug.x86_64.dll"
+windows.release.x86_64 = "res://addons/aslet/bin/aslet.windows.template_release.x86_64.dll"
+linux.debug.x86_64 = "res://addons/aslet/bin/libaslet.linux.template_debug.x86_64.so"
+linux.release.x86_64 = "res://addons/aslet/bin/libaslet.linux.template_release.x86_64.so"
+macos.debug = "res://addons/aslet/bin/libaslet.macos.template_debug.dylib"
+macos.release = "res://addons/aslet/bin/libaslet.macos.template_release.dylib"
