@@ -3,10 +3,10 @@ use std::{cell::RefCell, rc::Rc};
 use godot::prelude::*;
 
 use crate::{
-    api::aslet::Aslet,
+    bridge::aslet::Aslet,
     error::{Error, InternalError},
     failed,
-    tasks::TaskContext,
+    runtime::TaskContext,
 };
 
 /// Represents an asynchronous operation in progress.

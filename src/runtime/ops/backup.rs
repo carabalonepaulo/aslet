@@ -4,7 +4,7 @@ use rusqlite::{
     backup::{Backup, StepResult},
 };
 
-use crate::db;
+use crate::sqlite::open;
 
 /// Contains all information required to initialize a [`BackupState`] on a worker thread.
 ///
@@ -99,8 +99,8 @@ unsafe impl Send for BackupState {}
 
 impl BackupState {
     pub fn new(state: BackupRequest) -> Result<Self, rusqlite::Error> {
-        let src_conn = Box::new(db::open_conn(&state.src, OpenFlags::default())?);
-        let mut dst_conn = Box::new(db::open_conn(&state.dst, OpenFlags::default())?);
+        let src_conn = Box::new(open::open_conn(&state.src, OpenFlags::default())?);
+        let mut dst_conn = Box::new(open::open_conn(&state.dst, OpenFlags::default())?);
         let backup = unsafe {
             let src_ref: *const Connection = &*src_conn;
             let dst_ref: *mut Connection = &mut *dst_conn;

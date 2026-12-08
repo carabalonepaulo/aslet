@@ -4,13 +4,12 @@ use crossbeam::channel::{Receiver, RecvTimeoutError, TryRecvError};
 use godot::{global::printerr, prelude::*};
 
 use crate::{
-    api::{conn::AsletConn, task::AsletTask, transaction::AsletTransaction},
+    bridge::{conn::AsletConn, task::AsletTask, tasks::Tasks, transaction::AsletTransaction},
     error::{Error, InternalError},
     failed, ok,
-    tasks::{TaskContext, Tasks},
-    worker::{
-        Worker,
-        messages::{InputMessage, OutputMessage},
+    runtime::{
+        TaskContext, Worker,
+        protocol::{InputMessage, OutputMessage},
     },
 };
 
@@ -133,7 +132,12 @@ impl Aslet {
         transient: bool,
         read_bytes: bool,
     ) -> i64 {
-        crate::raw::bench_bind_blob(&blob, iterations.max(1) as usize, transient, read_bytes)
+        crate::bench::bind::bench_bind_blob(
+            &blob,
+            iterations.max(1) as usize,
+            transient,
+            read_bytes,
+        )
     }
 
     /// Benchmark-only: run `sql` and materialize results at different levels.
@@ -145,7 +149,7 @@ impl Aslet {
         mode: i64,
         iterations: i64,
     ) -> VarDictionary {
-        crate::raw::bench_fetch(
+        crate::bench::fetch::bench_fetch(
             &path.to_string(),
             &sql.to_string(),
             mode,

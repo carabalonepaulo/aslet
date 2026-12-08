@@ -1,11 +1,12 @@
 use godot::prelude::*;
 
 use crate::{
-    api::{aslet::Aslet, task::AsletTask},
-    backup::BackupRequest,
-    tasks::Tasks,
-    types::{SendParams, SendRows},
-    worker::{Worker, messages::InputMessage},
+    bridge::{aslet::Aslet, task::AsletTask, tasks::Tasks},
+    runtime::{
+        Worker,
+        ops::backup::BackupRequest,
+        protocol::{InputMessage, SendParams, SendRows},
+    },
 };
 
 /// Represents a connection to a SQLite database.

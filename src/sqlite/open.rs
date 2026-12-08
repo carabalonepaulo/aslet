@@ -13,8 +13,7 @@ use crate::vfs;
 pub fn open_conn(path: &str, flags: OpenFlags) -> rusqlite::Result<Connection> {
     if path.starts_with("res://") {
         vfs::register();
-        let read_only =
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let read_only = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         Connection::open_with_flags_and_vfs(path, read_only, vfs::VFS_NAME)
     } else if path == ":memory:" || path.is_empty() {
         Connection::open_with_flags(path, flags)

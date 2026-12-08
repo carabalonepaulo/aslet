@@ -6,9 +6,9 @@ use std::{
 use crossbeam::channel::{Receiver, Sender};
 use godot::{global::printerr, meta::ToGodot};
 
-use crate::worker::messages::{InputMessage, OutputMessage};
+use crate::runtime::protocol::{InputMessage, OutputMessage};
 
-use super::dispatch::message_loop;
+use super::router::message_loop;
 
 #[derive(Debug)]
 struct InnerState {
