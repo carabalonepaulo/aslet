@@ -2,6 +2,7 @@ mod api;
 mod backup;
 mod db;
 mod error;
+mod raw;
 mod result;
 mod tasks;
 mod types;

@@ -122,6 +122,34 @@ impl Aslet {
         }
     }
 
+    /// Benchmark-only: build a raw parameter batch and report its shape.
+    #[func]
+    fn _bench_build_batch(&self, rows: Array<Variant>, mode: i64) -> Dictionary {
+        let start = Instant::now();
+        let result = crate::raw::RawBatch::from_rows(
+            rows,
+            crate::raw::BuildMode::from_i64(mode),
+        );
+        let elapsed = start.elapsed().as_micros() as i64;
+
+        let mut out = Dictionary::new();
+        out.set("us", elapsed);
+        match result {
+            Ok(batch) => {
+                out.set("ok", true);
+                out.set("arena", batch.arena_len() as i64);
+                out.set("values", batch.values.len() as i64);
+                out.set("blobs", batch.blobs.len() as i64);
+                out.set("params", batch.params_per_row as i64);
+            }
+            Err(err) => {
+                out.set("ok", false);
+                out.set("error", err.to_string());
+            }
+        }
+        out
+    }
+
     fn handle_msg(&self, msg: OutputMessage) {
         match msg {
             OutputMessage::Open(task_ctx, result) => match result {
