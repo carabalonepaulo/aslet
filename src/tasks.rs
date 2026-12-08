@@ -34,6 +34,10 @@ impl Tasks {
         let tasks = &mut *self.0.borrow_mut();
         tasks.try_remove(key)
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
 }
 
 #[derive(Debug, Clone)]

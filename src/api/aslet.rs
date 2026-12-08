@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crossbeam::channel::{Receiver, RecvTimeoutError};
+use crossbeam::channel::{Receiver, RecvTimeoutError, TryRecvError};
 use godot::{global::printerr, prelude::*};
 
 use crate::{
@@ -66,28 +66,59 @@ impl Aslet {
 
     /// Polls for completion of asynchronous tasks.
     ///
-    /// Waits up to `timeout_ms` milliseconds for any pending task to complete.
-    /// If a task completes during this time, its `done` signal will be emitted with the result.
+    /// The timeout is an upper bound, not a fixed delay: the method drains
+    /// everything that is already available and returns immediately when there
+    /// is nothing to do. If there are pending tasks but no result yet, it waits
+    /// up to `timeout_ms` for the first result and then drains the rest.
     ///
     /// # Parameters
     ///
-    /// * `timeout_ms` — Maximum time in milliseconds to wait for task completion.
+    /// * `timeout_ms` — Maximum time in milliseconds to wait for a pending
+    ///   task's first result.
     #[func]
     pub fn poll(&self, timeout_ms: i64) {
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms as _);
+        let timeout = Duration::from_millis(timeout_ms.max(0) as u64);
+        let deadline = Instant::now() + timeout;
+        let mut handled = false;
+
         loop {
-            let now = Instant::now();
-            let remaining = deadline.saturating_duration_since(now);
-
-            match self.output_receiver.recv_timeout(remaining) {
-                Ok(msg) => self.handle_msg(msg),
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => return,
+            match self.output_receiver.try_recv() {
+                Ok(msg) => {
+                    self.handle_msg(msg);
+                    handled = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
             }
 
-            if now >= deadline {
-                break;
+            if Instant::now() >= deadline {
+                return;
             }
+        }
+
+        // Fast path: nothing was ready and there is no task in flight.
+        if handled || self.tasks.is_empty() {
+            return;
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            return;
+        }
+
+        // Wait for the first result up to the deadline, then drain the rest.
+        match self.output_receiver.recv_timeout(deadline - now) {
+            Ok(msg) => {
+                self.handle_msg(msg);
+                while let Ok(next) = self.output_receiver.try_recv() {
+                    self.handle_msg(next);
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {}
         }
     }
 
