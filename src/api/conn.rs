@@ -98,7 +98,7 @@ impl AsletConn {
     ///     push_error(result[1])
     /// ```
     #[func]
-    fn batch_insert(&self, sql: GString, rows: Array<Array<Variant>>) -> Gd<AsletTask> {
+    fn batch_insert(&self, sql: GString, rows: Array<Variant>) -> Gd<AsletTask> {
         let (task_ctx, task) = self.tasks.create(self.aslet.clone());
         self.worker.send(InputMessage::BatchInsert(
             self.conn_id,

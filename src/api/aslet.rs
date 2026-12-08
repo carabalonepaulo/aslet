@@ -30,6 +30,7 @@ pub struct Aslet {
 #[godot_api]
 impl IRefCounted for Aslet {
     fn init(base: Base<RefCounted>) -> Self {
+        crate::vfs::register();
         let tasks = Tasks::new();
         let (worker, output_receiver) = Worker::new();
 
@@ -72,8 +73,8 @@ impl Aslet {
     ///
     /// * `timeout_ms` — Maximum time in milliseconds to wait for task completion.
     #[func]
-    pub fn poll(&self, timeout_ms: u64) {
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    pub fn poll(&self, timeout_ms: i64) {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms as _);
         loop {
             let now = Instant::now();
             let remaining = deadline.saturating_duration_since(now);

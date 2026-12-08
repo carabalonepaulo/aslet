@@ -1,11 +1,12 @@
 use crossbeam::channel::{Receiver, Sender};
-use godot::{classes::ProjectSettings, global::printerr, meta::ToGodot, obj::Singleton};
-use rusqlite::{Connection, ToSql};
+use godot::{global::printerr, meta::ToGodot};
+use rusqlite::{Connection, OpenFlags, ToSql};
 use slab::Slab;
 
 use crate::{
     api::transaction::TransactionState,
     backup::BackupState,
+    db,
     error::{Error, InternalError},
     types::{Columns, Row, Rows},
     worker::messages::{InputMessage, OutputMessage},
@@ -117,20 +118,13 @@ fn get_conn_mut(
 }
 
 fn open(conn_pool: &mut Slab<Connection>, path: String) -> Result<(usize, String), Error> {
-    let real_path = ProjectSettings::singleton()
-        .globalize_path(&path)
-        .to_string();
-    let conn = Connection::open(real_path)?;
+    let conn = db::open_conn(&path, OpenFlags::default())?;
     let conn_id = conn_pool.insert(conn);
     Ok((conn_id, path))
 }
 
 fn begin_transaction(conn_pool: &mut Slab<Connection>, path: String) -> Result<usize, Error> {
-    let real_path = ProjectSettings::singleton()
-        .globalize_path(&path)
-        .to_string();
-
-    let conn = Connection::open(real_path)?;
+    let conn = db::open_conn(&path, OpenFlags::default())?;
     conn.execute("BEGIN TRANSACTION;", [])?;
     let conn_id = conn_pool.insert(conn);
     Ok(conn_id)

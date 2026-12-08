@@ -1,8 +1,10 @@
-use godot::{builtin::Callable, classes::ProjectSettings, meta::ToGodot, obj::Singleton};
+use godot::{builtin::Callable, meta::ToGodot};
 use rusqlite::{
-    Connection,
+    Connection, OpenFlags,
     backup::{Backup, StepResult},
 };
+
+use crate::db;
 
 /// Contains all information required to initialize a [`BackupState`] on a worker thread.
 ///
@@ -97,15 +99,8 @@ unsafe impl Send for BackupState {}
 
 impl BackupState {
     pub fn new(state: BackupRequest) -> Result<Self, rusqlite::Error> {
-        let src_path = ProjectSettings::singleton()
-            .globalize_path(&state.src)
-            .to_string();
-        let dst_path = ProjectSettings::singleton()
-            .globalize_path(&state.dst)
-            .to_string();
-
-        let src_conn = Box::new(Connection::open(&src_path)?);
-        let mut dst_conn = Box::new(Connection::open(&dst_path)?);
+        let src_conn = Box::new(db::open_conn(&state.src, OpenFlags::default())?);
+        let mut dst_conn = Box::new(db::open_conn(&state.dst, OpenFlags::default())?);
         let backup = unsafe {
             let src_ref: *const Connection = &*src_conn;
             let dst_ref: *mut Connection = &mut *dst_conn;

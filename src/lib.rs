@@ -1,9 +1,11 @@
 mod api;
 mod backup;
+mod db;
 mod error;
 mod result;
 mod tasks;
 mod types;
+mod vfs;
 mod worker;
 
 use godot::prelude::*;

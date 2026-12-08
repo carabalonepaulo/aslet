@@ -95,7 +95,10 @@ impl TryFrom<Variant> for Value {
             VariantType::INT => Ok(Value::Int(value.to())),
             VariantType::FLOAT => Ok(Value::Number(value.to())),
             VariantType::STRING => Ok(Value::String(value.to())),
-            VariantType::PACKED_BYTE_ARRAY => Ok(Value::Blob(value.to())),
+            VariantType::PACKED_BYTE_ARRAY => {
+                let bytes: PackedByteArray = value.to();
+                Ok(Value::Blob(bytes.to_vec()))
+            }
             VariantType::NIL => Ok(Value::Null),
             ty => Err(InternalError::UnsupportedVariantType(ty)),
         }
@@ -188,8 +191,12 @@ impl From<Vec<Row>> for Rows {
     }
 }
 
-impl From<Array<Array<Variant>>> for Rows {
-    fn from(rows: Array<Array<Variant>>) -> Self {
-        Self(rows.iter_shared().map(Row::from).collect())
+impl From<Array<Variant>> for Rows {
+    fn from(rows: Array<Variant>) -> Self {
+        Self(
+            rows.iter_shared()
+                .filter_map(|row| row.try_to::<Array<Variant>>().ok().map(Row::from))
+                .collect(),
+        )
     }
 }
