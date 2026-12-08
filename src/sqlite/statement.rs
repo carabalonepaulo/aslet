@@ -1,5 +1,6 @@
 //! Raw statement wrapper used by the worker.
 
+use std::cell::OnceCell;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::ops::{Deref, DerefMut};
 use std::ptr;
@@ -16,6 +17,7 @@ use super::error::sqlite_error;
 pub struct RawStmt {
     ptr: *mut ffi::sqlite3_stmt,
     db: *mut ffi::sqlite3,
+    columns: OnceCell<PackedStringArray>,
 }
 
 impl RawStmt {
@@ -35,7 +37,11 @@ impl RawStmt {
         if rc != ffi::SQLITE_OK {
             return Err(sqlite_error(db, rc).into());
         }
-        Ok(Self { ptr, db })
+        Ok(Self {
+            ptr,
+            db,
+            columns: OnceCell::new(),
+        })
     }
 
     pub fn param_count(&self) -> usize {
@@ -47,6 +53,12 @@ impl RawStmt {
     }
 
     pub fn column_names(&self) -> PackedStringArray {
+        self.columns
+            .get_or_init(|| self.build_column_names())
+            .clone()
+    }
+
+    fn build_column_names(&self) -> PackedStringArray {
         let count = self.column_count();
         let mut columns = PackedStringArray::new();
         columns.resize(count);

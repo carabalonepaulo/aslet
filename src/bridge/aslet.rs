@@ -24,6 +24,7 @@ pub struct Aslet {
     base: Base<RefCounted>,
     worker: Worker,
     output_receiver: Receiver<OutputMessage>,
+    done_signal: StringName,
 }
 
 #[godot_api]
@@ -38,6 +39,7 @@ impl IRefCounted for Aslet {
             tasks,
             worker,
             output_receiver,
+            done_signal: StringName::from("done"),
         }
     }
 }
@@ -236,7 +238,7 @@ impl Aslet {
         let task = self.tasks.take(task_id);
 
         if let Some(mut task) = task {
-            task.emit_signal("done", &[result.to_variant()]);
+            task.emit_signal(&self.done_signal, &[result.to_variant()]);
         } else {
             printerr(&[format!("invalid task {}", task_id).to_variant()]);
         }
