@@ -1,5 +1,7 @@
+use std::cell::OnceCell;
+
 use godot::{
-    builtin::{Array, PackedByteArray, Variant, VariantType},
+    builtin::{Array, GString, PackedByteArray, Variant, VariantType},
     meta::{ByValue, ToGodot},
     prelude::*,
 };
@@ -36,12 +38,31 @@ impl ToGodot for Columns {
     }
 }
 
+/// A `PackedByteArray` that can be moved to the worker.
+///
+/// Godot's packed arrays are copy-on-write with atomic reference counts, so a
+/// clone is a cheap reference rather than a byte copy. Ownership is moved to
+/// the worker and the value is never mutated from two threads at once.
+#[derive(Debug, Clone)]
+pub struct SendPacked(pub PackedByteArray);
+
+// SAFETY: the value is moved to exactly one worker thread. Clones are COW and
+// the original may be mutated safely (Godot copies on write).
+unsafe impl Send for SendPacked {}
+
 #[derive(Debug)]
 pub enum Value {
     Int(i64),
     Number(f64),
+    /// Parameter text: converted to UTF-8 on the main thread before dispatch.
     String(String),
-    Blob(Vec<u8>),
+    /// Result text: kept as a Godot string and converted lazily when bound or
+    /// wrapped in a Variant.
+    Text {
+        text: GString,
+        utf8: OnceCell<Vec<u8>>,
+    },
+    Blob(SendPacked),
     Null,
 }
 
@@ -57,7 +78,8 @@ impl ToGodot for Value {
             Value::Int(v) => Variant::from(*v),
             Value::Number(v) => Variant::from(*v),
             Value::String(v) => Variant::from(v.as_str()),
-            Value::Blob(v) => Variant::from(PackedByteArray::from(v.as_slice())),
+            Value::Text { text, .. } => text.to_variant(),
+            Value::Blob(v) => v.0.clone().to_variant(),
             Value::Null => Variant::nil(),
         }
     }
@@ -69,7 +91,11 @@ impl ToSql for Value {
             Value::Int(v) => ToSqlOutput::from(*v),
             Value::Number(v) => ToSqlOutput::from(*v),
             Value::String(v) => ToSqlOutput::from(v.as_str()),
-            Value::Blob(v) => ToSqlOutput::from(v.as_slice()),
+            Value::Text { text, utf8 } => {
+                let bytes = utf8.get_or_init(|| text.to_string().into_bytes());
+                ToSqlOutput::Borrowed(ValueRef::Text(bytes.as_slice()))
+            }
+            Value::Blob(v) => ToSqlOutput::Borrowed(ValueRef::Blob(v.0.as_slice())),
             Value::Null => ToSqlOutput::Owned(rusqlite::types::Value::Null),
         })
     }
@@ -81,8 +107,14 @@ impl<'a> From<ValueRef<'a>> for Value {
             ValueRef::Null => Value::Null,
             ValueRef::Integer(v) => Value::Int(v),
             ValueRef::Real(v) => Value::Number(v),
-            ValueRef::Text(v) => Value::String(String::from_utf8_lossy(v).into_owned()),
-            ValueRef::Blob(v) => Value::Blob(v.to_vec()),
+            ValueRef::Text(v) => {
+                let text = String::from_utf8_lossy(v);
+                Value::Text {
+                    text: GString::from(text.as_ref()),
+                    utf8: OnceCell::new(),
+                }
+            }
+            ValueRef::Blob(v) => Value::Blob(SendPacked(PackedByteArray::from(v))),
         }
     }
 }
@@ -94,10 +126,10 @@ impl TryFrom<Variant> for Value {
         match value.get_type() {
             VariantType::INT => Ok(Value::Int(value.to())),
             VariantType::FLOAT => Ok(Value::Number(value.to())),
-            VariantType::STRING => Ok(Value::String(value.to())),
+            VariantType::BOOL => Ok(Value::Int(value.to::<bool>() as i64)),
+            VariantType::STRING => Ok(Value::String(value.to::<String>())),
             VariantType::PACKED_BYTE_ARRAY => {
-                let bytes: PackedByteArray = value.to();
-                Ok(Value::Blob(bytes.to_vec()))
+                Ok(Value::Blob(SendPacked(value.to::<PackedByteArray>())))
             }
             VariantType::NIL => Ok(Value::Null),
             ty => Err(InternalError::UnsupportedVariantType(ty)),
