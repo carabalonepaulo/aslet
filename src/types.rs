@@ -120,9 +120,7 @@ impl TryFrom<Variant> for Value {
             VariantType::FLOAT => Ok(Value::Number(value.to())),
             VariantType::BOOL => Ok(Value::Int(value.to::<bool>() as i64)),
             VariantType::STRING => Ok(Value::String(value.to::<String>())),
-            VariantType::PACKED_BYTE_ARRAY => {
-                Ok(Value::Blob(value.to::<PackedByteArray>()))
-            }
+            VariantType::PACKED_BYTE_ARRAY => Ok(Value::Blob(value.to::<PackedByteArray>())),
             VariantType::NIL => Ok(Value::Null),
             ty => Err(InternalError::UnsupportedVariantType(ty)),
         }
@@ -222,5 +220,27 @@ impl From<Array<Variant>> for Rows {
                 .filter_map(|row| row.try_to::<Array<Variant>>().ok().map(Row::from))
                 .collect(),
         )
+    }
+}
+
+impl Rows {
+    /// Converts an array of parameter rows, rejecting malformed input.
+    ///
+    /// Unlike [`From<Array<Variant>>`], this does not silently drop rows or
+    /// values. `batch_fetch` uses it so a bad parameter is reported instead of
+    /// changing the statement's parameter count.
+    pub fn try_from_array(rows: Array<Variant>) -> Result<Self, InternalError> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows.iter_shared() {
+            let row = row
+                .try_to::<Array<Variant>>()
+                .map_err(|_| InternalError::InvalidBatch)?;
+            let mut values = Vec::with_capacity(row.len());
+            for value in row.iter_shared() {
+                values.push(Value::try_from(value)?);
+            }
+            out.push(Row(values));
+        }
+        Ok(Self(out))
     }
 }

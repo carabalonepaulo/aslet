@@ -7,9 +7,9 @@ operations execute off-thread, maintaining server stability and performance.
 
 ## Limitations
 
-- Read-only databases in `res://` cannot be opened in released Godot projects.\
-  They work normally in the editor. A common workaround in release builds is
-  copying the database from `res://` to `user://` on the first run.
+- Read-only databases in `res://` are opened through a streaming read-only VFS,
+  including in exported projects. Writes are not supported there; use `user://`
+  for mutable databases.
 - The library is focused on server-side usage, not on client applications.
 - It is not possible to create custom SQLite functions from GDScript\
   since all database operations are executed in a separate thread.
@@ -60,6 +60,13 @@ func _ready() -> void:
     var rows := result[1] as Array
     for row in rows:
         print(row[0], row[1])
+
+    # one prepared statement and one read transaction for many parameter rows.
+    # counts[i] is how many result rows the i-th parameter row produced.
+    result = await db.batch_fetch("select * from users where id = ?1", [[1], [2], [3]]).done
+    assert(result[0] == OK)
+    var batched_rows := result[1] as Array
+    var counts := result[3] as PackedInt64Array
 
     # transactions are independent/isolated
     var tx = (await db.transaction().done)[1] as AsletTransaction

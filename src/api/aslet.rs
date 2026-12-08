@@ -187,6 +187,15 @@ impl Aslet {
                     self.complete_task(task_ctx, failed!(err));
                 }
             },
+            OutputMessage::BatchFetch(task_ctx, result) => match result {
+                Ok((rows, columns, counts)) => {
+                    let counts = PackedInt64Array::from(counts);
+                    self.complete_task(task_ctx, ok!(rows, columns, counts));
+                }
+                Err(err) => {
+                    self.complete_task(task_ctx, failed!(err));
+                }
+            },
             OutputMessage::TransactionStarted(task_ctx, result) => match result {
                 Ok(conn) => {
                     let transaction = AsletTransaction::new(

@@ -5,6 +5,7 @@ use crate::{
     backup::BackupRequest,
     error::Error,
     tasks::Tasks,
+    types::Rows,
     worker::{Worker, messages::InputMessage},
 };
 
@@ -200,6 +201,46 @@ impl AsletConn {
             task_ctx,
             sql.into(),
             params.into(),
+        ));
+        task
+    }
+
+    /// Runs a statement once per parameter row and returns all result rows.
+    ///
+    /// This is the batch form of [`AsletConn::fetch`]: one prepared statement
+    /// and one worker round trip. `rows` is a flat array of results in input
+    /// order, and `counts[i]` is how many result rows the `i`-th parameter row
+    /// produced (`counts` is a `PackedInt64Array`).
+    ///
+    /// # Parameters
+    ///
+    /// * `sql` — The SQL statement to execute.
+    /// * `rows` — An array of arrays, where each inner array is one parameter set.
+    ///
+    /// # Returns
+    ///
+    /// Returns an [`AsletTask`] that yields **once**, producing a [`VariantArray`] with one of the following forms:
+    ///
+    /// * `[OK, rows, columns, counts]` — results for every parameter row.
+    /// * `[FAILED, code, errmsg]` — the batch failed. `code` is an `int` representing the error type, and `errmsg` is a `String` containing a human-readable error message.
+    ///
+    /// # Example
+    /// ```gdscript
+    /// var ids := [[1], [2], [3]]
+    /// var result := await db.batch_fetch("select * from test where id = ?1", ids).done as Array
+    /// if result[0] == OK:
+    ///     for row in result[1]:
+    ///         print(row)
+    /// ```
+    #[func]
+    fn batch_fetch(&self, sql: GString, rows: Array<Variant>) -> Gd<AsletTask> {
+        let rows = Rows::try_from_array(rows).map_err(Error::from);
+        let (task_ctx, task) = self.tasks.create(self.aslet.clone());
+        self.worker.send(InputMessage::BatchFetch(
+            self.conn_id,
+            task_ctx,
+            sql.into(),
+            rows,
         ));
         task
     }

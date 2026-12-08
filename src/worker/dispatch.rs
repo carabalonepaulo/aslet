@@ -63,6 +63,13 @@ pub fn message_loop(input_receiver: Receiver<InputMessage>, output_sender: Sende
                 };
                 handle!(ctx, result, OutputMessage::Exec);
             }
+            InputMessage::BatchFetch(conn_id, ctx, query, rows) => {
+                let result = match rows {
+                    Ok(rows) => batch_fetch(&conn_pool, conn_id, rows, query),
+                    Err(err) => Err(err),
+                };
+                handle!(ctx, result, OutputMessage::BatchFetch);
+            }
             InputMessage::Exec(conn_id, ctx, query, params) => {
                 handle!(
                     ctx,
@@ -158,6 +165,52 @@ fn fetch(
     let result: Result<Rows, _> = rows.collect::<rusqlite::Result<Vec<Row>>>().map(Into::into);
 
     Ok(result.map(|v| (v, columns.into()))?)
+}
+
+fn batch_fetch(
+    conn_pool: &Slab<Connection>,
+    conn_id: usize,
+    rows: Rows,
+    query: String,
+) -> Result<(Rows, Columns, Vec<i64>), Error> {
+    let conn = get_conn(conn_pool, conn_id)?;
+    // One read transaction for the whole batch. Without it every statement
+    // takes and releases a file lock, which dominates on Windows.
+    conn.execute_batch("SAVEPOINT aslet_batch_fetch;")?;
+    match batch_fetch_rows(conn, rows, query) {
+        Ok(value) => {
+            conn.execute_batch("RELEASE aslet_batch_fetch;")?;
+            Ok(value)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK TO aslet_batch_fetch; RELEASE aslet_batch_fetch;");
+            Err(err)
+        }
+    }
+}
+
+fn batch_fetch_rows(
+    conn: &Connection,
+    rows: Rows,
+    query: String,
+) -> Result<(Rows, Columns, Vec<i64>), Error> {
+    let mut stmt = conn.prepare_cached(&query)?;
+    let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+
+    let mut result = Vec::with_capacity(rows.as_ref().len());
+    let mut counts = Vec::with_capacity(rows.as_ref().len());
+    for params in rows.as_ref().iter() {
+        let params: Vec<&dyn ToSql> = params.as_ref().iter().map(|v| v as &dyn ToSql).collect();
+        let mut query = stmt.query(params.as_slice())?;
+        let mut count = 0i64;
+        while let Some(row) = query.next()? {
+            result.push(Row::from(row));
+            count += 1;
+        }
+        counts.push(count);
+    }
+
+    Ok((result.into(), columns.into(), counts))
 }
 
 fn rollback(
